@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useIncidents } from '@/hooks/useIncidents';
+import { useIncidents, Incident, getIncidentDeviceLabel } from '@/hooks/useIncidents';
 import { useToast } from '@/hooks/use-toast';
 import { 
   Select,
@@ -39,13 +39,23 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
+interface MetricExplanation {
+  metric: string;
+  value: number;
+  mode: 'warmup' | 'baseline';
+  mean?: number;
+  stddev?: number;
+  zScore?: number;
+  score: number;
+}
+
 const IncidentManagement = () => {
   const { incidents, loading, updateIncident } = useIncidents();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSeverity, setSelectedSeverity] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedIncident, setSelectedIncident] = useState<any>(null);
+  const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
 
   const filteredIncidents = incidents.filter(incident => {
     const matchesSearch = incident.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -100,7 +110,7 @@ const IncidentManagement = () => {
   };
 
   const updateIncidentStatus = async (incidentId: string, newStatus: string) => {
-    const result = await updateIncident(incidentId, { status: newStatus as any });
+    const result = await updateIncident(incidentId, { status: newStatus as Incident['status'] });
     if (result.error) {
       toast({
         title: "Error",
@@ -288,7 +298,7 @@ const IncidentManagement = () => {
                           <div className="flex items-center gap-4 text-sm text-muted-foreground">
                             <div className="flex items-center gap-1">
                               <Zap className="w-3 h-3" />
-                              {incident.device?.name || 'Unknown Device'}
+                              {getIncidentDeviceLabel(incident)}
                             </div>
                             <div className="flex items-center gap-1">
                               <Clock className="w-3 h-3" />
@@ -362,7 +372,7 @@ const IncidentManagement = () => {
                                 </div>
                                 <div>
                                   <label className="text-sm font-medium">Device</label>
-                                  <p className="text-sm text-muted-foreground">{selectedIncident.device?.name || 'Unknown'}</p>
+                                  <p className="text-sm text-muted-foreground">{getIncidentDeviceLabel(selectedIncident)}</p>
                                 </div>
                                 <div>
                                   <label className="text-sm font-medium">Created</label>
@@ -379,6 +389,47 @@ const IncidentManagement = () => {
                                 <label className="text-sm font-medium">Description</label>
                                 <p className="text-sm text-muted-foreground mt-1">{selectedIncident.description || 'No description available'}</p>
                               </div>
+                              {(() => {
+                                const metrics = (selectedIncident.metadata as { anomaly_explanation?: { metrics?: MetricExplanation[] } })
+                                  ?.anomaly_explanation?.metrics;
+                                if (!metrics || metrics.length === 0) return null;
+                                return (
+                                  <div>
+                                    <label className="text-sm font-medium">Why flagged</label>
+                                    <div className="mt-2 space-y-1.5">
+                                      {metrics.map((m) => (
+                                        <div key={m.metric} className="flex items-center justify-between text-sm bg-muted/50 rounded-md px-3 py-2">
+                                          <div className="flex items-center gap-2">
+                                            <span className="font-medium">{m.metric}</span>
+                                            <Badge variant={m.mode === 'baseline' ? 'secondary' : 'outline'} className="text-[10px]">
+                                              {m.mode === 'baseline' ? 'learned baseline' : 'warming up'}
+                                            </Badge>
+                                          </div>
+                                          <span className="text-muted-foreground font-mono text-xs">
+                                            {m.value}
+                                            {m.mean !== undefined && m.stddev !== undefined ? ` (baseline ${m.mean.toFixed(1)} ± ${m.stddev.toFixed(1)}${m.zScore !== undefined ? `, ${m.zScore.toFixed(1)}σ` : ''})` : ''}
+                                            {' · score '}{m.score.toFixed(2)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                              {(() => {
+                                const affected = (selectedIncident.metadata as { type?: string; affected_devices?: { device_id: string; name: string }[] });
+                                if (affected?.type !== 'fleet_correlation' || !affected.affected_devices?.length) return null;
+                                return (
+                                  <div>
+                                    <label className="text-sm font-medium">Affected devices ({affected.affected_devices.length})</label>
+                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                      {affected.affected_devices.map((d) => (
+                                        <Badge key={d.device_id} variant="secondary">{d.name}</Badge>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                               <div className="flex gap-2">
                                 <Button size="sm" className="bg-gradient-primary">
                                   Assign to Me

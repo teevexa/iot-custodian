@@ -15,6 +15,8 @@ const Index = () => {
   const [activeView, setActiveView] = useState('dashboard');
   const { profile } = useAuth();
 
+  const isAdmin = profile?.role === 'admin';
+
   const renderActiveView = () => {
     switch (activeView) {
       case 'dashboard':
@@ -28,11 +30,13 @@ const Index = () => {
       case 'analytics':
         return <Analytics />;
       case 'users':
-        return <UserManagement />;
+        // Admin-only surface — Navigation already hides this, but don't
+        // trust client state alone to keep a non-admin out of it.
+        return isAdmin ? <UserManagement /> : <Dashboard />;
       case 'reports':
         return <ReportsLogs />;
       case 'settings':
-        return <SystemSettings />;
+        return isAdmin ? <SystemSettings /> : <Dashboard />;
       default:
         return <Dashboard />;
     }

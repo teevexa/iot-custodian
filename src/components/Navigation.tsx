@@ -41,16 +41,22 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange }) => 
     }
   };
 
-  const navigationItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: BarChart3, badge: null },
-    { id: 'devices', label: 'Device Management', icon: Wifi, badge: '245' },
-    { id: 'alerts', label: 'Security Alerts', icon: AlertTriangle, badge: '3' },
-    { id: 'incidents', label: 'Incident Management', icon: Shield, badge: '12' },
-    { id: 'analytics', label: 'Analytics', icon: Activity, badge: null },
-    { id: 'users', label: 'User Management', icon: Users, badge: null },
-    { id: 'reports', label: 'Reports & Logs', icon: FileText, badge: null },
-    { id: 'settings', label: 'System Settings', icon: Settings, badge: null },
+  const allNavigationItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: BarChart3, badge: null, adminOnly: false },
+    { id: 'devices', label: 'Device Management', icon: Wifi, badge: null, adminOnly: false },
+    { id: 'alerts', label: 'Security Alerts', icon: AlertTriangle, badge: null, adminOnly: false },
+    { id: 'incidents', label: 'Incident Management', icon: Shield, badge: null, adminOnly: false },
+    { id: 'analytics', label: 'Analytics', icon: Activity, badge: null, adminOnly: false },
+    { id: 'users', label: 'User Management', icon: Users, badge: null, adminOnly: true },
+    { id: 'reports', label: 'Reports & Logs', icon: FileText, badge: null, adminOnly: false },
+    { id: 'settings', label: 'System Settings', icon: Settings, badge: null, adminOnly: true },
   ];
+
+  // User Management and System Settings are platform-admin surfaces —
+  // hide them from device owners and security analysts entirely.
+  const navigationItems = allNavigationItems.filter(
+    (item) => !item.adminOnly || profile?.role === 'admin'
+  );
 
   return (
     <div className={cn(
@@ -65,7 +71,7 @@ const Navigation: React.FC<NavigationProps> = ({ activeView, onViewChange }) => 
               <Shield className="w-8 h-8 text-primary" />
               <div>
                 <h2 className="text-lg font-bold bg-gradient-cyber bg-clip-text text-transparent">
-                  IoT Sentinel
+                  IoT Custodian
                 </h2>
                 <p className="text-xs text-muted-foreground">Security Platform</p>
               </div>

@@ -10,10 +10,183 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "13.0.4"
+    PostgrestVersion: "14.5"
+  }
+  graphql_public: {
+    Tables: {
+      [_ in never]: never
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      graphql: {
+        Args: {
+          extensions?: Json
+          operationName?: string
+          query?: string
+          variables?: Json
+        }
+        Returns: Json
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
   }
   public: {
     Tables: {
+      alert_channels: {
+        Row: {
+          channel_type: string
+          config: Json
+          created_at: string
+          enabled: boolean
+          id: string
+          last_delivery_at: string | null
+          last_delivery_ok: boolean | null
+          min_severity: string
+          name: string
+          owner_id: string
+          updated_at: string
+        }
+        Insert: {
+          channel_type: string
+          config?: Json
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          last_delivery_at?: string | null
+          last_delivery_ok?: boolean | null
+          min_severity?: string
+          name: string
+          owner_id: string
+          updated_at?: string
+        }
+        Update: {
+          channel_type?: string
+          config?: Json
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          last_delivery_at?: string | null
+          last_delivery_ok?: boolean | null
+          min_severity?: string
+          name?: string
+          owner_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      audit_log: {
+        Row: {
+          action: string
+          actor_user_id: string | null
+          created_at: string
+          entity_id: string | null
+          entity_type: string
+          id: string
+          metadata: Json | null
+        }
+        Insert: {
+          action: string
+          actor_user_id?: string | null
+          created_at?: string
+          entity_id?: string | null
+          entity_type: string
+          id?: string
+          metadata?: Json | null
+        }
+        Update: {
+          action?: string
+          actor_user_id?: string | null
+          created_at?: string
+          entity_id?: string | null
+          entity_type?: string
+          id?: string
+          metadata?: Json | null
+        }
+        Relationships: []
+      }
+      device_cve_findings: {
+        Row: {
+          checked_at: string
+          cve_id: string
+          cvss_score: number | null
+          description: string | null
+          device_id: string
+          id: string
+          published_date: string | null
+          severity: string | null
+        }
+        Insert: {
+          checked_at?: string
+          cve_id: string
+          cvss_score?: number | null
+          description?: string | null
+          device_id: string
+          id?: string
+          published_date?: string | null
+          severity?: string | null
+        }
+        Update: {
+          checked_at?: string
+          cve_id?: string
+          cvss_score?: number | null
+          description?: string | null
+          device_id?: string
+          id?: string
+          published_date?: string | null
+          severity?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "device_cve_findings_device_id_fkey"
+            columns: ["device_id"]
+            isOneToOne: false
+            referencedRelation: "devices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      device_metric_baselines: {
+        Row: {
+          device_id: string
+          ewma_mean: number
+          ewma_variance: number
+          metric_name: string
+          sample_count: number
+          updated_at: string
+        }
+        Insert: {
+          device_id: string
+          ewma_mean?: number
+          ewma_variance?: number
+          metric_name: string
+          sample_count?: number
+          updated_at?: string
+        }
+        Update: {
+          device_id?: string
+          ewma_mean?: number
+          ewma_variance?: number
+          metric_name?: string
+          sample_count?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "device_metric_baselines_device_id_fkey"
+            columns: ["device_id"]
+            isOneToOne: false
+            referencedRelation: "devices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       devices: {
         Row: {
           api_key: string
@@ -26,8 +199,10 @@ export type Database = {
           metadata: Json | null
           name: string
           owner_id: string
+          product: string | null
           status: string
           updated_at: string
+          vendor: string | null
         }
         Insert: {
           api_key?: string
@@ -40,8 +215,10 @@ export type Database = {
           metadata?: Json | null
           name: string
           owner_id: string
+          product?: string | null
           status?: string
           updated_at?: string
+          vendor?: string | null
         }
         Update: {
           api_key?: string
@@ -54,8 +231,10 @@ export type Database = {
           metadata?: Json | null
           name?: string
           owner_id?: string
+          product?: string | null
           status?: string
           updated_at?: string
+          vendor?: string | null
         }
         Relationships: [
           {
@@ -76,6 +255,7 @@ export type Database = {
           device_id: string | null
           id: string
           metadata: Json | null
+          owner_id: string | null
           resolved_at: string | null
           status: string
           title: string
@@ -89,6 +269,7 @@ export type Database = {
           device_id?: string | null
           id?: string
           metadata?: Json | null
+          owner_id?: string | null
           resolved_at?: string | null
           status?: string
           title: string
@@ -102,6 +283,7 @@ export type Database = {
           device_id?: string | null
           id?: string
           metadata?: Json | null
+          owner_id?: string | null
           resolved_at?: string | null
           status?: string
           title?: string
@@ -211,8 +393,72 @@ export type Database = {
         }
         Relationships: []
       }
+      reports: {
+        Row: {
+          created_at: string
+          description: string | null
+          format: string
+          generated_by: string
+          id: string
+          name: string
+          period_end: string
+          period_start: string
+          report_type: string
+          size_bytes: number | null
+          storage_path: string
+        }
+        Insert: {
+          created_at?: string
+          description?: string | null
+          format: string
+          generated_by: string
+          id?: string
+          name: string
+          period_end: string
+          period_start: string
+          report_type: string
+          size_bytes?: number | null
+          storage_path: string
+        }
+        Update: {
+          created_at?: string
+          description?: string | null
+          format?: string
+          generated_by?: string
+          id?: string
+          name?: string
+          period_end?: string
+          period_start?: string
+          report_type?: string
+          size_bytes?: number | null
+          storage_path?: string
+        }
+        Relationships: []
+      }
+      system_settings: {
+        Row: {
+          id: number
+          settings: Json
+          updated_at: string
+          updated_by: string | null
+        }
+        Insert: {
+          id?: number
+          settings?: Json
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          id?: number
+          settings?: Json
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
       telemetry: {
         Row: {
+          anomaly_explanation: Json | null
           anomaly_score: number | null
           created_at: string
           device_id: string
@@ -222,6 +468,7 @@ export type Database = {
           timestamp: string
         }
         Insert: {
+          anomaly_explanation?: Json | null
           anomaly_score?: number | null
           created_at?: string
           device_id: string
@@ -231,6 +478,7 @@ export type Database = {
           timestamp?: string
         }
         Update: {
+          anomaly_explanation?: Json | null
           anomaly_score?: number | null
           created_at?: string
           device_id?: string
@@ -254,7 +502,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      is_admin: { Args: { uid: string }; Returns: boolean }
     }
     Enums: {
       [_ in never]: never
@@ -383,6 +631,9 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
+  graphql_public: {
+    Enums: {},
+  },
   public: {
     Enums: {},
   },

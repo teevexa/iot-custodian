@@ -166,7 +166,7 @@ const DemoDataSetup = () => {
   return (
     <Card className="mb-6">
       <CardHeader>
-        <CardTitle>Welcome to IoT Sentinel Platform</CardTitle>
+        <CardTitle>Welcome to IoT Custodian Platform</CardTitle>
       </CardHeader>
       <CardContent>
         <p className="text-muted-foreground mb-4">

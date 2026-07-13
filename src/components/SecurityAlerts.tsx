@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useIncidents } from '@/hooks/useIncidents';
+import { useIncidents, Incident, getIncidentDeviceLabel } from '@/hooks/useIncidents';
 import { useToast } from '@/hooks/use-toast';
 import { 
   Select,
@@ -88,7 +88,7 @@ const SecurityAlerts = () => {
   };
 
   const updateIncidentStatus = async (incidentId: string, newStatus: string) => {
-    const result = await updateIncident(incidentId, { status: newStatus as any });
+    const result = await updateIncident(incidentId, { status: newStatus as Incident['status'] });
     if (result.error) {
       toast({
         title: "Error",
@@ -259,7 +259,7 @@ const SecurityAlerts = () => {
                       <div className="flex items-center gap-4 text-sm text-muted-foreground">
                         <div className="flex items-center gap-1">
                           <Zap className="w-3 h-3" />
-                          {incident.device?.name || 'Unknown Device'}
+                          {getIncidentDeviceLabel(incident)}
                         </div>
                         <div className="flex items-center gap-1">
                           <Clock className="w-3 h-3" />

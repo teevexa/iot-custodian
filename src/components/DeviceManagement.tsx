@@ -1,19 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { useDevices } from '@/hooks/useDevices';
+import { Label } from '@/components/ui/label';
+import { useDevices, Device } from '@/hooks/useDevices';
+import { useDeviceCve } from '@/hooks/useDeviceCve';
 import { useToast } from '@/hooks/use-toast';
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from '@/components/ui/table';
-import { 
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -21,25 +23,72 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { 
-  Wifi, 
-  WifiOff, 
-  AlertTriangle, 
-  Plus, 
-  Search, 
+import {
+  Wifi,
+  WifiOff,
+  AlertTriangle,
+  Plus,
+  Search,
   Filter,
   MoreHorizontal,
   Activity,
   MapPin,
-  Calendar
+  Calendar,
+  ShieldAlert,
+  ShieldCheck,
+  ExternalLink
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+const SEVERITY_BADGE: Record<string, string> = {
+  CRITICAL: 'bg-destructive text-destructive-foreground',
+  HIGH: 'bg-destructive/80 text-destructive-foreground',
+  MEDIUM: 'bg-warning text-warning-foreground',
+  LOW: 'bg-secondary text-secondary-foreground',
+};
 
 const DeviceManagement = () => {
   const { devices, loading, createDevice, updateDevice, deleteDevice } = useDevices();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDevice, setSelectedDevice] = useState<any>(null);
+  const [selectedDevice, setSelectedDevice] = useState<Device | null>(null);
+  const [vendorDraft, setVendorDraft] = useState('');
+  const [productDraft, setProductDraft] = useState('');
+  const [savingVendorProduct, setSavingVendorProduct] = useState(false);
+  const { findings, checking, checkForVulnerabilities } = useDeviceCve(selectedDevice?.id ?? null);
+
+  useEffect(() => {
+    setVendorDraft(selectedDevice?.vendor ?? '');
+    setProductDraft(selectedDevice?.product ?? '');
+    // Only reset the draft when a different device is opened, not on every
+    // field change (which would clobber in-progress typing).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDevice?.id]);
+
+  const handleSaveVendorProduct = async () => {
+    if (!selectedDevice) return;
+    setSavingVendorProduct(true);
+    const { error } = await updateDevice(selectedDevice.id, { vendor: vendorDraft, product: productDraft });
+    setSavingVendorProduct(false);
+    if (error) {
+      toast({ title: 'Failed to save', description: error, variant: 'destructive' });
+    } else {
+      setSelectedDevice({ ...selectedDevice, vendor: vendorDraft, product: productDraft });
+      toast({ title: 'Saved', description: 'Vendor and product updated.' });
+    }
+  };
+
+  const handleCheckCve = async () => {
+    const { error, data } = await checkForVulnerabilities();
+    if (error) {
+      toast({ title: 'Vulnerability check failed', description: error, variant: 'destructive' });
+    } else {
+      toast({
+        title: 'Vulnerability check complete',
+        description: data && data.length > 0 ? `${data.length} known CVE(s) found for this firmware.` : 'No known vulnerabilities found.',
+      });
+    }
+  };
 
   const filteredDevices = devices.filter(device =>
     device.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -263,6 +312,76 @@ const DeviceManagement = () => {
                                 <p className="text-sm text-muted-foreground">{selectedDevice.location}</p>
                               </div>
                             </div>
+
+                            <div className="border-t border-border pt-4">
+                              <label className="text-sm font-medium">Vendor &amp; Product</label>
+                              <p className="text-xs text-muted-foreground mb-2">Needed to check this device's firmware against known CVEs.</p>
+                              <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                  <Label htmlFor="vendor" className="text-xs">Vendor</Label>
+                                  <Input id="vendor" placeholder="e.g. Cisco" value={vendorDraft} onChange={(e) => setVendorDraft(e.target.value)} />
+                                </div>
+                                <div className="space-y-1">
+                                  <Label htmlFor="product" className="text-xs">Product</Label>
+                                  <Input id="product" placeholder="e.g. IP Camera 3000" value={productDraft} onChange={(e) => setProductDraft(e.target.value)} />
+                                </div>
+                              </div>
+                              <Button size="sm" variant="outline" className="mt-2" onClick={handleSaveVendorProduct} disabled={savingVendorProduct}>
+                                {savingVendorProduct ? 'Saving...' : 'Save'}
+                              </Button>
+                            </div>
+
+                            <div className="border-t border-border pt-4">
+                              <div className="flex items-center justify-between mb-2">
+                                <label className="text-sm font-medium flex items-center gap-1.5">
+                                  <ShieldAlert className="w-4 h-4" />
+                                  Known Vulnerabilities
+                                </label>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={handleCheckCve}
+                                  disabled={checking || !selectedDevice.vendor || !selectedDevice.product}
+                                >
+                                  {checking ? 'Checking NVD...' : 'Check for CVEs'}
+                                </Button>
+                              </div>
+                              {!selectedDevice.vendor || !selectedDevice.product ? (
+                                <p className="text-xs text-muted-foreground">Add a vendor and product above to enable a real check against the National Vulnerability Database.</p>
+                              ) : findings.length === 0 ? (
+                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                  <ShieldCheck className="w-4 h-4 text-success" />
+                                  No known vulnerabilities on record. Run a check to query the NVD live.
+                                </div>
+                              ) : (
+                                <div className="space-y-2 max-h-48 overflow-y-auto">
+                                  {findings.map((f) => (
+                                    <div key={f.id} className="text-sm bg-muted/50 rounded-md px-3 py-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <a
+                                          href={`https://nvd.nist.gov/vuln/detail/${f.cve_id}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="font-mono text-xs font-medium flex items-center gap-1 text-primary hover:underline"
+                                        >
+                                          {f.cve_id}
+                                          <ExternalLink className="w-3 h-3" />
+                                        </a>
+                                        {f.severity && (
+                                          <Badge className={SEVERITY_BADGE[f.severity] ?? 'bg-secondary'}>
+                                            {f.severity}{f.cvss_score != null ? ` ${f.cvss_score}` : ''}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      {f.description && (
+                                        <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{f.description}</p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
                             <div className="flex gap-2 pt-4">
                               <Button size="sm" className="bg-gradient-primary">
                                 Configure

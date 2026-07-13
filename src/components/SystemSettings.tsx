@@ -1,103 +1,224 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { 
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  Settings, 
-  Shield, 
-  Bell, 
-  Database,
+import {
+  Settings,
+  Shield,
+  Bell,
   Zap,
-  Mail,
   Globe,
-  Key,
-  AlertTriangle,
   Clock,
-  Activity,
   Save,
   RefreshCw,
   Download,
-  Upload
+  Upload,
+  ShieldOff,
+  Send,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  XCircle,
+  Radio
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useSystemSettings, SystemSettingsData, DEFAULT_SETTINGS } from '@/hooks/useSystemSettings';
+import { useUsers } from '@/hooks/useUsers';
+import { useAlertChannels, ChannelType } from '@/hooks/useAlertChannels';
+import { supabase } from '@/integrations/supabase/client';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+
+const CHANNEL_FIELD: Record<ChannelType, { key: string; label: string; placeholder: string }> = {
+  slack: { key: 'webhook_url', label: 'Incoming Webhook URL', placeholder: 'https://hooks.slack.com/services/...' },
+  pagerduty: { key: 'routing_key', label: 'Integration/Routing Key', placeholder: 'From your PagerDuty service’s Events API v2 integration' },
+  opsgenie: { key: 'api_key', label: 'API Key', placeholder: 'From Opsgenie → Settings → API key management' },
+};
+
+const CHANNEL_LABEL: Record<ChannelType, string> = { slack: 'Slack', pagerduty: 'PagerDuty', opsgenie: 'Opsgenie' };
 
 const SystemSettings = () => {
   const { toast } = useToast();
-  const [settings, setSettings] = useState({
-    // General Settings
-    systemName: 'IoT Sentinel Security Platform',
-    description: 'Advanced IoT security monitoring and anomaly detection system',
-    timezone: 'UTC',
-    language: 'en',
-    
-    // Security Settings
-    sessionTimeout: '30',
-    passwordPolicy: 'strict',
-    twoFactorAuth: true,
-    sslEnforced: true,
-    auditLogging: true,
-    
-    // Notification Settings
-    emailNotifications: true,
-    smsNotifications: false,
-    webhookNotifications: true,
-    alertThreshold: 'medium',
-    
-    // Monitoring Settings
-    dataRetention: '90',
-    anomalyThreshold: '7.5',
-    autoIncidentCreation: true,
-    deviceHeartbeat: '60',
-    
-    // Integration Settings
-    apiRateLimit: '1000',
-    webhookUrl: 'https://api.company.com/webhooks/iot-sentinel',
-    smtpServer: 'smtp.company.com',
-    smtpPort: '587'
-  });
+  const { settings: savedSettings, updatedAt, updatedBy, loading, isAdmin, saving, saveSettings } = useSystemSettings();
+  const { users } = useUsers();
+  const { channels, creating, testing, createChannel, toggleChannel, deleteChannel, testChannel } = useAlertChannels();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [settings, setSettings] = useState<SystemSettingsData>(DEFAULT_SETTINGS);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [isAddChannelOpen, setIsAddChannelOpen] = useState(false);
+  const [newChannelType, setNewChannelType] = useState<ChannelType>('slack');
+  const [newChannelName, setNewChannelName] = useState('');
+  const [newChannelSecret, setNewChannelSecret] = useState('');
+  const [newChannelSeverity, setNewChannelSeverity] = useState('warning');
 
-  const handleSaveSettings = () => {
-    toast({
-      title: "Settings Saved",
-      description: "System configuration has been updated successfully."
-    });
+  // Local draft, seeded exactly once real data has actually arrived and
+  // only if the admin hasn't already started editing. `loading` (react-
+  // query's isLoading) is *also* false while the query is merely disabled
+  // (auth not resolved yet), so we key off `updatedAt` instead — and guard
+  // against re-seeding later (e.g. our own save triggering a refetch) or
+  // clobbering an edit that started before the initial fetch resolved.
+  const hasSeeded = useRef(false);
+  const isDirty = useRef(false);
+  useEffect(() => {
+    if (!hasSeeded.current && updatedAt && !isDirty.current) {
+      setSettings(savedSettings);
+      hasSeeded.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updatedAt]);
+
+  const editField = <K extends keyof SystemSettingsData>(key: K, value: SystemSettingsData[K]) => {
+    isDirty.current = true;
+    hasSeeded.current = true;
+    setSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const updatedByEmail = users.find((u) => u.user_id === updatedBy)?.email;
+
+  const handleSaveSettings = async () => {
+    const { error } = await saveSettings(settings);
+    if (error) {
+      toast({ title: 'Failed to save settings', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Settings saved', description: 'Changes are live for the whole platform.' });
+    }
   };
 
   const handleResetSettings = () => {
+    isDirty.current = true;
+    hasSeeded.current = true;
+    setSettings(DEFAULT_SETTINGS);
     toast({
-      title: "Settings Reset",
-      description: "All settings have been reset to default values.",
-      variant: "destructive"
+      title: 'Defaults loaded',
+      description: 'Review the changes and click Save to apply them.',
     });
   };
 
   const handleExportConfig = () => {
-    toast({
-      title: "Configuration Exported",
-      description: "System configuration has been exported to file."
-    });
+    const blob = new Blob([JSON.stringify(settings, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `iot-custodian-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast({ title: 'Configuration exported', description: 'Downloaded as a JSON file.' });
   };
 
-  const systemStats = {
-    uptime: '15d 8h 32m',
-    cpu: '23%',
-    memory: '68%',
-    storage: '42%',
-    activeConnections: 1247,
-    lastBackup: '2024-03-01T02:00:00Z'
+  const handleImportConfig = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result as string);
+        isDirty.current = true;
+        hasSeeded.current = true;
+        setSettings({ ...DEFAULT_SETTINGS, ...parsed });
+        toast({ title: 'Configuration imported', description: 'Review the changes and click Save to apply them.' });
+      } catch {
+        toast({ title: 'Import failed', description: 'That file is not valid settings JSON.', variant: 'destructive' });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
+
+  const handleTestWebhook = async () => {
+    if (!settings.webhookUrl) {
+      toast({ title: 'No webhook URL set', description: 'Add a webhook URL in Integrations first.', variant: 'destructive' });
+      return;
+    }
+    setTestingWebhook(true);
+    const { error } = await supabase.functions.invoke('notifications', {
+      body: {
+        path: '/send-webhook',
+        method: 'POST',
+        data: {
+          webhook_url: settings.webhookUrl,
+          payload: { test: true, message: 'Test webhook from IoT Custodian', sent_at: new Date().toISOString() },
+        },
+      },
+    });
+    setTestingWebhook(false);
+    if (error) {
+      toast({ title: 'Webhook test failed', description: error.message, variant: 'destructive' });
+    } else {
+      toast({ title: 'Webhook test sent', description: `A real request was sent to ${settings.webhookUrl}.` });
+    }
+  };
+
+  const handleCreateChannel = async () => {
+    const field = CHANNEL_FIELD[newChannelType];
+    if (!newChannelName || !newChannelSecret) {
+      toast({ title: 'Missing fields', description: `Name and ${field.label.toLowerCase()} are required.`, variant: 'destructive' });
+      return;
+    }
+    const { error } = await createChannel({
+      channel_type: newChannelType,
+      name: newChannelName,
+      min_severity: newChannelSeverity,
+      [field.key]: newChannelSecret,
+    });
+    if (error) {
+      toast({ title: 'Failed to add channel', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Channel added', description: `${newChannelName} will now receive ${newChannelSeverity}+ alerts.` });
+      setNewChannelName('');
+      setNewChannelSecret('');
+      setIsAddChannelOpen(false);
+    }
+  };
+
+  const handleTestChannel = async (id: string, name: string) => {
+    const { error } = await testChannel(id);
+    if (error) {
+      toast({ title: `Test failed for ${name}`, description: error, variant: 'destructive' });
+    } else {
+      toast({ title: `Test alert sent to ${name}`, description: 'Check that channel for the test message.' });
+    }
+  };
+
+  const handleDeleteChannel = async (id: string, name: string) => {
+    const { error } = await deleteChannel(id);
+    if (error) {
+      toast({ title: 'Failed to remove channel', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Channel removed', description: `${name} will no longer receive alerts.` });
+    }
+  };
+
+  if (!isAdmin) {
+    return (
+      <div className="p-6">
+        <Card className="glass shadow-card">
+          <CardContent className="p-12 text-center">
+            <ShieldOff className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+            <h3 className="text-lg font-semibold mb-2">Admin access required</h3>
+            <p className="text-muted-foreground">Platform settings are only visible to administrators.</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="p-6 space-y-6">
@@ -108,93 +229,33 @@ const SystemSettings = () => {
           <p className="text-muted-foreground">Configure platform settings and preferences</p>
         </div>
         <div className="flex items-center gap-2">
+          <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImportConfig} />
           <Button variant="outline" onClick={handleExportConfig}>
             <Download className="w-4 h-4 mr-2" />
             Export Config
           </Button>
-          <Button variant="outline">
+          <Button variant="outline" onClick={() => fileInputRef.current?.click()}>
             <Upload className="w-4 h-4 mr-2" />
             Import Config
           </Button>
         </div>
       </div>
 
-      {/* System Status */}
-      <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">System Uptime</p>
-                <p className="text-lg font-bold text-success">{systemStats.uptime}</p>
-              </div>
-              <Clock className="w-6 h-6 text-success" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">CPU Usage</p>
-                <p className="text-lg font-bold">{systemStats.cpu}</p>
-              </div>
-              <Activity className="w-6 h-6 text-primary" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Memory</p>
-                <p className="text-lg font-bold text-warning">{systemStats.memory}</p>
-              </div>
-              <Database className="w-6 h-6 text-warning" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Storage</p>
-                <p className="text-lg font-bold">{systemStats.storage}</p>
-              </div>
-              <Database className="w-6 h-6 text-primary" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Connections</p>
-                <p className="text-lg font-bold">{systemStats.activeConnections}</p>
-              </div>
-              <Globe className="w-6 h-6 text-primary" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="glass shadow-card">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Last Backup</p>
-                <p className="text-xs font-medium text-success">
-                  {new Date(systemStats.lastBackup).toLocaleDateString()}
-                </p>
-              </div>
-              <Shield className="w-6 h-6 text-success" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      {/* Real last-change info, not fabricated infra stats */}
+      <Card className="glass shadow-card">
+        <CardContent className="p-4">
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Clock className="w-4 h-4" />
+            {loading ? (
+              'Loading...'
+            ) : updatedAt ? (
+              <span>Last updated {new Date(updatedAt).toLocaleString()}{updatedByEmail ? ` by ${updatedByEmail}` : ''}</span>
+            ) : (
+              <span>Never updated — showing defaults</span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       <Tabs defaultValue="general" className="space-y-6">
         <TabsList className="glass">
@@ -203,6 +264,7 @@ const SystemSettings = () => {
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
           <TabsTrigger value="monitoring">Monitoring</TabsTrigger>
           <TabsTrigger value="integrations">Integrations</TabsTrigger>
+          <TabsTrigger value="alerts">Alert Channels</TabsTrigger>
         </TabsList>
 
         <TabsContent value="general" className="space-y-6">
@@ -220,12 +282,12 @@ const SystemSettings = () => {
                   <Input
                     id="systemName"
                     value={settings.systemName}
-                    onChange={(e) => setSettings({...settings, systemName: e.target.value})}
+                    onChange={(e) => editField('systemName', e.target.value)}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="timezone">Timezone</Label>
-                  <Select value={settings.timezone} onValueChange={(value) => setSettings({...settings, timezone: value})}>
+                  <Select value={settings.timezone} onValueChange={(value) => editField('timezone', value)}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -243,7 +305,7 @@ const SystemSettings = () => {
                 <Textarea
                   id="description"
                   value={settings.description}
-                  onChange={(e) => setSettings({...settings, description: e.target.value})}
+                  onChange={(e) => editField('description', e.target.value)}
                   rows={3}
                 />
               </div>
@@ -260,6 +322,10 @@ const SystemSettings = () => {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-6">
+              <p className="text-xs text-muted-foreground bg-muted/50 rounded-md p-3">
+                These values are saved and available to the app, but session timeout, password policy, and 2FA
+                enforcement happen at the auth provider level and aren't wired to these fields yet.
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
                   <Label htmlFor="sessionTimeout">Session Timeout (minutes)</Label>
@@ -267,12 +333,12 @@ const SystemSettings = () => {
                     id="sessionTimeout"
                     type="number"
                     value={settings.sessionTimeout}
-                    onChange={(e) => setSettings({...settings, sessionTimeout: e.target.value})}
+                    onChange={(e) => editField('sessionTimeout', Number(e.target.value))}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="passwordPolicy">Password Policy</Label>
-                  <Select value={settings.passwordPolicy} onValueChange={(value) => setSettings({...settings, passwordPolicy: value})}>
+                  <Select value={settings.passwordPolicy} onValueChange={(value) => editField('passwordPolicy', value)}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -284,7 +350,7 @@ const SystemSettings = () => {
                   </Select>
                 </div>
               </div>
-              
+
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
@@ -293,10 +359,10 @@ const SystemSettings = () => {
                   </div>
                   <Switch
                     checked={settings.twoFactorAuth}
-                    onCheckedChange={(checked) => setSettings({...settings, twoFactorAuth: checked})}
+                    onCheckedChange={(checked) => editField('twoFactorAuth', checked)}
                   />
                 </div>
-                
+
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
                     <Label>SSL/TLS Enforcement</Label>
@@ -304,10 +370,10 @@ const SystemSettings = () => {
                   </div>
                   <Switch
                     checked={settings.sslEnforced}
-                    onCheckedChange={(checked) => setSettings({...settings, sslEnforced: checked})}
+                    onCheckedChange={(checked) => editField('sslEnforced', checked)}
                   />
                 </div>
-                
+
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
                     <Label>Audit Logging</Label>
@@ -315,7 +381,7 @@ const SystemSettings = () => {
                   </div>
                   <Switch
                     checked={settings.auditLogging}
-                    onCheckedChange={(checked) => setSettings({...settings, auditLogging: checked})}
+                    onCheckedChange={(checked) => editField('auditLogging', checked)}
                   />
                 </div>
               </div>
@@ -340,21 +406,21 @@ const SystemSettings = () => {
                   </div>
                   <Switch
                     checked={settings.emailNotifications}
-                    onCheckedChange={(checked) => setSettings({...settings, emailNotifications: checked})}
+                    onCheckedChange={(checked) => editField('emailNotifications', checked)}
                   />
                 </div>
-                
+
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
                     <Label>SMS Notifications</Label>
-                    <p className="text-sm text-muted-foreground">Send critical alerts via SMS</p>
+                    <p className="text-sm text-muted-foreground">Send critical alerts via SMS (not yet implemented — no SMS provider is connected)</p>
                   </div>
                   <Switch
                     checked={settings.smsNotifications}
-                    onCheckedChange={(checked) => setSettings({...settings, smsNotifications: checked})}
+                    onCheckedChange={(checked) => editField('smsNotifications', checked)}
                   />
                 </div>
-                
+
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
                     <Label>Webhook Notifications</Label>
@@ -362,14 +428,14 @@ const SystemSettings = () => {
                   </div>
                   <Switch
                     checked={settings.webhookNotifications}
-                    onCheckedChange={(checked) => setSettings({...settings, webhookNotifications: checked})}
+                    onCheckedChange={(checked) => editField('webhookNotifications', checked)}
                   />
                 </div>
               </div>
-              
+
               <div className="space-y-2">
                 <Label htmlFor="alertThreshold">Alert Threshold</Label>
-                <Select value={settings.alertThreshold} onValueChange={(value) => setSettings({...settings, alertThreshold: value})}>
+                <Select value={settings.alertThreshold} onValueChange={(value) => editField('alertThreshold', value)}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
@@ -388,11 +454,15 @@ const SystemSettings = () => {
           <Card className="glass shadow-card">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Activity className="w-5 h-5" />
+                <Zap className="w-5 h-5" />
                 Monitoring Configuration
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-6">
+              <p className="text-xs text-muted-foreground bg-muted/50 rounded-md p-3">
+                Anomaly threshold and auto incident creation are live — the telemetry pipeline reads these values
+                on every reading. Data retention and device heartbeat are saved but not yet enforced by a cleanup job.
+              </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-2">
                   <Label htmlFor="dataRetention">Data Retention (days)</Label>
@@ -400,17 +470,19 @@ const SystemSettings = () => {
                     id="dataRetention"
                     type="number"
                     value={settings.dataRetention}
-                    onChange={(e) => setSettings({...settings, dataRetention: e.target.value})}
+                    onChange={(e) => editField('dataRetention', Number(e.target.value))}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="anomalyThreshold">Anomaly Threshold</Label>
+                  <Label htmlFor="anomalyThreshold">Anomaly Threshold (0–1)</Label>
                   <Input
                     id="anomalyThreshold"
                     type="number"
-                    step="0.1"
+                    step="0.05"
+                    min="0"
+                    max="1"
                     value={settings.anomalyThreshold}
-                    onChange={(e) => setSettings({...settings, anomalyThreshold: e.target.value})}
+                    onChange={(e) => editField('anomalyThreshold', Number(e.target.value))}
                   />
                 </div>
                 <div className="space-y-2">
@@ -419,11 +491,11 @@ const SystemSettings = () => {
                     id="deviceHeartbeat"
                     type="number"
                     value={settings.deviceHeartbeat}
-                    onChange={(e) => setSettings({...settings, deviceHeartbeat: e.target.value})}
+                    onChange={(e) => editField('deviceHeartbeat', Number(e.target.value))}
                   />
                 </div>
               </div>
-              
+
               <div className="flex items-center justify-between">
                 <div className="space-y-0.5">
                   <Label>Auto Incident Creation</Label>
@@ -431,7 +503,7 @@ const SystemSettings = () => {
                 </div>
                 <Switch
                   checked={settings.autoIncidentCreation}
-                  onCheckedChange={(checked) => setSettings({...settings, autoIncidentCreation: checked})}
+                  onCheckedChange={(checked) => editField('autoIncidentCreation', checked)}
                 />
               </div>
             </CardContent>
@@ -454,7 +526,7 @@ const SystemSettings = () => {
                     id="apiRateLimit"
                     type="number"
                     value={settings.apiRateLimit}
-                    onChange={(e) => setSettings({...settings, apiRateLimit: e.target.value})}
+                    onChange={(e) => editField('apiRateLimit', Number(e.target.value))}
                   />
                 </div>
                 <div className="space-y-2">
@@ -463,29 +535,158 @@ const SystemSettings = () => {
                     id="smtpPort"
                     type="number"
                     value={settings.smtpPort}
-                    onChange={(e) => setSettings({...settings, smtpPort: e.target.value})}
+                    onChange={(e) => editField('smtpPort', Number(e.target.value))}
                   />
                 </div>
               </div>
-              
+
               <div className="space-y-2">
                 <Label htmlFor="webhookUrl">Webhook URL</Label>
-                <Input
-                  id="webhookUrl"
-                  type="url"
-                  value={settings.webhookUrl}
-                  onChange={(e) => setSettings({...settings, webhookUrl: e.target.value})}
-                />
+                <div className="flex gap-2">
+                  <Input
+                    id="webhookUrl"
+                    type="url"
+                    placeholder="https://your-endpoint.example.com/webhook"
+                    value={settings.webhookUrl}
+                    onChange={(e) => editField('webhookUrl', e.target.value)}
+                  />
+                  <Button variant="outline" onClick={handleTestWebhook} disabled={testingWebhook}>
+                    {testingWebhook ? 'Sending...' : 'Send Test'}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">Sends a real HTTP request to this URL right now.</p>
               </div>
-              
+
               <div className="space-y-2">
                 <Label htmlFor="smtpServer">SMTP Server</Label>
                 <Input
                   id="smtpServer"
+                  placeholder="Not connected — email currently sends via Supabase's built-in auth mailer only"
                   value={settings.smtpServer}
-                  onChange={(e) => setSettings({...settings, smtpServer: e.target.value})}
+                  onChange={(e) => editField('smtpServer', e.target.value)}
                 />
               </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="alerts" className="space-y-6">
+          <Card className="glass shadow-card">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="flex items-center gap-2">
+                  <Radio className="w-5 h-5" />
+                  Alert Channels
+                </CardTitle>
+                <Dialog open={isAddChannelOpen} onOpenChange={setIsAddChannelOpen}>
+                  <DialogTrigger asChild>
+                    <Button size="sm" className="bg-gradient-primary">
+                      <Plus className="w-4 h-4 mr-2" />
+                      Add Channel
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="glass">
+                    <DialogHeader>
+                      <DialogTitle>Add an Alert Channel</DialogTitle>
+                      <DialogDescription>
+                        Real incidents at or above the severity you choose will be delivered here automatically.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <Label>Provider</Label>
+                        <Select value={newChannelType} onValueChange={(v) => setNewChannelType(v as ChannelType)}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="slack">Slack</SelectItem>
+                            <SelectItem value="pagerduty">PagerDuty</SelectItem>
+                            <SelectItem value="opsgenie">Opsgenie</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="channelName">Name</Label>
+                        <Input id="channelName" placeholder="e.g. #security-alerts" value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="channelSecret">{CHANNEL_FIELD[newChannelType].label}</Label>
+                        <Input
+                          id="channelSecret"
+                          placeholder={CHANNEL_FIELD[newChannelType].placeholder}
+                          value={newChannelSecret}
+                          onChange={(e) => setNewChannelSecret(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label>Minimum severity</Label>
+                        <Select value={newChannelSeverity} onValueChange={setNewChannelSeverity}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="info">Info and above — everything</SelectItem>
+                            <SelectItem value="warning">Warning and above</SelectItem>
+                            <SelectItem value="critical">Critical only</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <Button className="w-full bg-gradient-primary" onClick={handleCreateChannel} disabled={creating}>
+                        {creating ? 'Adding...' : 'Add Channel'}
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {channels.length === 0 ? (
+                <div className="text-center py-12 text-muted-foreground">
+                  <Radio className="w-10 h-10 mx-auto mb-3 opacity-50" />
+                  No alert channels configured yet. Real incidents currently only show up in the app.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {channels.map((channel) => (
+                    <div key={channel.id} className="flex items-center justify-between p-4 rounded-lg border">
+                      <div className="flex items-center gap-3">
+                        <Switch checked={channel.enabled} onCheckedChange={(checked) => toggleChannel(channel.id, checked)} />
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium">{channel.name}</span>
+                            <Badge variant="secondary">{CHANNEL_LABEL[channel.channel_type]}</Badge>
+                            <Badge variant="outline" className="text-[10px]">{channel.min_severity}+ </Badge>
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {channel.last_delivery_at ? (
+                              <span className="flex items-center gap-1">
+                                {channel.last_delivery_ok ? (
+                                  <CheckCircle2 className="w-3 h-3 text-success" />
+                                ) : (
+                                  <XCircle className="w-3 h-3 text-destructive" />
+                                )}
+                                Last delivery {new Date(channel.last_delivery_at).toLocaleString()}
+                              </span>
+                            ) : (
+                              'No deliveries yet'
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => handleTestChannel(channel.id, channel.name)} disabled={testing}>
+                          <Send className="w-3 h-3 mr-1" />
+                          Test
+                        </Button>
+                        <Button size="sm" variant="outline" className="text-destructive border-destructive" onClick={() => handleDeleteChannel(channel.id, channel.name)}>
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -495,17 +696,12 @@ const SystemSettings = () => {
       <div className="flex items-center justify-between">
         <Button variant="outline" onClick={handleResetSettings}>
           <RefreshCw className="w-4 h-4 mr-2" />
-          Reset to Defaults
+          Load Defaults
         </Button>
-        <div className="flex gap-2">
-          <Button variant="outline">
-            Test Configuration
-          </Button>
-          <Button onClick={handleSaveSettings} className="bg-gradient-primary">
-            <Save className="w-4 h-4 mr-2" />
-            Save Settings
-          </Button>
-        </div>
+        <Button onClick={handleSaveSettings} className="bg-gradient-primary" disabled={saving || loading}>
+          <Save className="w-4 h-4 mr-2" />
+          {saving ? 'Saving...' : 'Save Settings'}
+        </Button>
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/integrations/supabase/client'
 import { useAuth } from './useAuth'
 
@@ -11,7 +12,7 @@ export interface Incident {
   alert_level: 'critical' | 'warning' | 'info'
   assigned_to?: string
   resolved_at?: string
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
   created_at: string
   updated_at: string
   device?: {
@@ -25,64 +26,90 @@ export interface Incident {
   }
 }
 
-export function useIncidents() {
-  const [incidents, setIncidents] = useState<Incident[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const { session } = useAuth()
+// Fleet-correlation incidents (telemetry-ingestion's checkFleetCorrelation)
+// have no single device_id — they're about a pattern across several
+// devices — so the usual "device.name" label doesn't apply.
+export function getIncidentDeviceLabel(incident: Incident): string {
+  if (incident.metadata?.type === 'fleet_correlation') {
+    const affected = incident.metadata.affected_devices as { device_id: string; name: string }[] | undefined
+    return `${affected?.length ?? 'Multiple'} devices`
+  }
+  return incident.device?.name || 'Unknown Device'
+}
 
-  const fetchIncidents = async () => {
+export const INCIDENTS_QUERY_KEY = ['incidents'] as const
+
+async function fetchIncidentsFromApi(): Promise<Incident[]> {
+  const { data, error } = await supabase.functions.invoke('incident-management', {
+    body: { path: '/incidents' }
+  })
+
+  if (error) throw new Error(error.message)
+  return data.incidents || []
+}
+
+export function useIncidents() {
+  const { session } = useAuth()
+  const queryClient = useQueryClient()
+
+  const {
+    data: incidents = [],
+    isLoading: loading,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: INCIDENTS_QUERY_KEY,
+    queryFn: fetchIncidentsFromApi,
+    enabled: !!session,
+  })
+
+  // Live-update the incident list when anything opens, changes status, or
+  // gets reassigned — e.g. a new anomaly-triggered incident shows up for
+  // every analyst watching, without a manual refresh.
+  useEffect(() => {
     if (!session) return
 
-    try {
-      setLoading(true)
-      
-      const { data, error } = await supabase.functions.invoke('incident-management', {
-        body: { path: '/incidents' }
-      })
+    const channel = supabase
+      .channel('incidents-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'incidents' },
+        () => queryClient.invalidateQueries({ queryKey: INCIDENTS_QUERY_KEY })
+      )
+      .subscribe()
 
-      if (error) {
-        throw new Error(error.message)
-      }
-
-      setIncidents(data.incidents || [])
-    } catch (err) {
-      console.error('Error fetching incidents:', err)
-      setError(err instanceof Error ? err.message : 'Unknown error')
-    } finally {
-      setLoading(false)
+    return () => {
+      supabase.removeChannel(channel)
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session])
 
-  const updateIncident = async (incidentId: string, updates: Partial<Incident>) => {
-    if (!session) return { error: 'No session' }
-
-    try {
+  const updateMutation = useMutation({
+    mutationFn: async ({ incidentId, updates }: { incidentId: string; updates: Partial<Incident> }) => {
       const { data, error } = await supabase.functions.invoke('incident-management', {
         body: { path: `/incidents/${incidentId}`, method: 'PUT', data: updates }
       })
+      if (error) throw new Error(error.message)
+      return data.incident
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: INCIDENTS_QUERY_KEY }),
+  })
 
-      if (error) {
-        throw new Error(error.message)
-      }
-
-      await fetchIncidents()
-      return { data: data.incident, error: null }
+  const updateIncident = async (incidentId: string, updates: Partial<Incident>) => {
+    if (!session) return { data: null, error: 'No session' }
+    try {
+      const data = await updateMutation.mutateAsync({ incidentId, updates })
+      return { data, error: null }
     } catch (err) {
-      const error = err instanceof Error ? err.message : 'Unknown error'
-      return { data: null, error }
+      return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
     }
   }
-
-  useEffect(() => {
-    fetchIncidents()
-  }, [session])
 
   return {
     incidents,
     loading,
-    error,
-    fetchIncidents,
+    error: queryError instanceof Error ? queryError.message : null,
+    fetchIncidents: refetch,
     updateIncident,
   }
 }

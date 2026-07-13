@@ -12,18 +12,6 @@ serve(async (req) => {
   }
 
   try {
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
-      {
-        auth: {
-          autoRefreshToken: false,
-          persistSession: false,
-        },
-      }
-    )
-
-    // Get JWT from Authorization header
     const authHeader = req.headers.get('Authorization')
     if (!authHeader) {
       return new Response(
@@ -32,20 +20,31 @@ serve(async (req) => {
       )
     }
 
-    // Set the JWT for this request
-    supabase.auth.session = () => ({
-      access_token: authHeader.replace('Bearer ', ''),
-      token_type: 'bearer',
-      user: null,
-      refresh_token: '',
-      expires_in: 0,
-      expires_at: 0,
-    })
+    // Forward the caller's JWT so PostgREST/RLS resolves auth.uid() to the
+    // real signed-in user instead of running every query as anon.
+    const supabase = createClient(
+      Deno.env.get('SUPABASE_URL') ?? '',
+      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      {
+        global: { headers: { Authorization: authHeader } },
+        auth: { autoRefreshToken: false, persistSession: false },
+      }
+    )
 
-    // Parse request body for route information
+    const { data: { user }, error: userError } = await supabase.auth.getUser(
+      authHeader.replace('Bearer ', '')
+    )
+
+    if (userError || !user) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid or expired session' }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
     const body = await req.json()
     const { path, method = 'GET', data } = body || {}
-    
+
     if (!path) {
       return new Response(
         JSON.stringify({ error: 'Path is required' }),
@@ -53,45 +52,49 @@ serve(async (req) => {
       )
     }
 
-    // Get devices with telemetry statistics
+    const logAudit = (action: string, entityId: string, metadata: Record<string, unknown> = {}) =>
+      supabase.from('audit_log').insert({
+        actor_user_id: user.id,
+        action,
+        entity_type: 'device',
+        entity_id: entityId,
+        metadata,
+      })
+
+    // List devices owned by the caller (RLS scopes this to owner_id = auth.uid()),
+    // enriched with 24h telemetry/anomaly counts.
     if (method === 'GET' && path === '/devices') {
       const { data: devices, error } = await supabase
         .from('devices')
-        .select(`
-          *,
-          telemetry:telemetry(count),
-          recent_anomalies:telemetry!inner(count)
-        `)
-        .eq('telemetry.is_anomaly', true)
-        .gte('telemetry.created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+        .select('*')
+        .order('created_at', { ascending: false })
 
       if (error) throw error
 
-      // Calculate device statistics
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+
       const devicesWithStats = await Promise.all(
-        devices.map(async (device) => {
-          // Get recent telemetry count
+        (devices ?? []).map(async (device) => {
           const { count: telemetryCount } = await supabase
             .from('telemetry')
             .select('*', { count: 'exact', head: true })
             .eq('device_id', device.id)
-            .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+            .gte('created_at', since)
 
-          // Get anomaly count
           const { count: anomalyCount } = await supabase
             .from('telemetry')
             .select('*', { count: 'exact', head: true })
             .eq('device_id', device.id)
             .eq('is_anomaly', true)
-            .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+            .gte('created_at', since)
 
           return {
             ...device,
             stats: {
               telemetry_count_24h: telemetryCount || 0,
               anomaly_count_24h: anomalyCount || 0,
-              uptime: device.last_heartbeat 
-                ? Math.max(0, 100 - Math.floor((Date.now() - new Date(device.last_heartbeat).getTime()) / (1000 * 60))) 
+              uptime: device.last_heartbeat
+                ? Math.max(0, 100 - Math.floor((Date.now() - new Date(device.last_heartbeat).getTime()) / (1000 * 60)))
                 : 0
             }
           }
@@ -104,8 +107,16 @@ serve(async (req) => {
       )
     }
 
-    // Create new device
+    // Create a new device, owned by the caller. owner_id always comes from the
+    // verified session — never from the request body.
     if (method === 'POST' && path === '/devices') {
+      if (!data?.name || !data?.device_type) {
+        return new Response(
+          JSON.stringify({ error: 'name and device_type are required' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
       const { data: device, error } = await supabase
         .from('devices')
         .insert({
@@ -113,31 +124,45 @@ serve(async (req) => {
           device_type: data.device_type,
           firmware_version: data.firmware_version,
           location: data.location,
-          metadata: data.metadata || {}
+          metadata: data.metadata || {},
+          owner_id: user.id,
         })
         .select()
         .single()
 
       if (error) throw error
 
+      await logAudit('device.created', device.id, { name: device.name, device_type: device.device_type })
+
       return new Response(
         JSON.stringify({ device }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 
-    // Update device
+    // Update a device. RLS restricts this to devices owned by the caller;
+    // the explicit owner_id filter below gives a clean 404 instead of a
+    // silent no-op when someone tries to touch a device they don't own.
     if (method === 'PUT' && path.startsWith('/devices/')) {
       const deviceId = path.split('/')[2]
-      
+
       const { data: device, error } = await supabase
         .from('devices')
         .update(data)
         .eq('id', deviceId)
+        .eq('owner_id', user.id)
         .select()
-        .single()
+        .maybeSingle()
 
       if (error) throw error
+      if (!device) {
+        return new Response(
+          JSON.stringify({ error: 'Device not found' }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      await logAudit('device.updated', device.id, { changes: data })
 
       return new Response(
         JSON.stringify({ device }),
@@ -145,16 +170,25 @@ serve(async (req) => {
       )
     }
 
-    // Delete device
+    // Delete a device, scoped to the caller's ownership.
     if (method === 'DELETE' && path.startsWith('/devices/')) {
       const deviceId = path.split('/')[2]
-      
-      const { error } = await supabase
+
+      const { error, count } = await supabase
         .from('devices')
-        .delete()
+        .delete({ count: 'exact' })
         .eq('id', deviceId)
+        .eq('owner_id', user.id)
 
       if (error) throw error
+      if (!count) {
+        return new Response(
+          JSON.stringify({ error: 'Device not found' }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      await logAudit('device.deleted', deviceId)
 
       return new Response(
         JSON.stringify({ success: true }),

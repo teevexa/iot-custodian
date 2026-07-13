@@ -47,7 +47,7 @@ export default function AuthForm() {
           <div className="flex justify-center mb-4">
             <Shield className="h-12 w-12 text-primary" />
           </div>
-          <CardTitle className="text-2xl font-bold">IoT Sentinel</CardTitle>
+          <CardTitle className="text-2xl font-bold">IoT Custodian</CardTitle>
           <CardDescription>
             Secure IoT monitoring and anomaly detection platform
           </CardDescription>

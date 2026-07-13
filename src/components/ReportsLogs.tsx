@@ -4,187 +4,107 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { 
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from '@/components/ui/table';
-import { 
-  FileText, 
-  Download, 
-  Search, 
-  Filter,
-  Calendar,
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import {
+  FileText,
+  Download,
+  Search,
   Activity,
   AlertTriangle,
   Database,
   Clock,
   User,
-  Shield,
-  Zap,
-  Eye,
-  Archive
+  Wifi,
+  Plus,
+  ShieldOff,
+  Settings as SettingsIcon
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { useAuditLog } from '@/hooks/useAuditLog';
+import { useReports } from '@/hooks/useReports';
+import { useUsers } from '@/hooks/useUsers';
+import { useToast } from '@/hooks/use-toast';
 
-// Mock log data
-const mockLogs = [
-  {
-    id: '1',
-    timestamp: '2024-03-01T10:15:23Z',
-    level: 'INFO',
-    source: 'Device Manager',
-    message: 'Device sensor-001 came online',
-    user: 'system',
-    category: 'device'
-  },
-  {
-    id: '2',
-    timestamp: '2024-03-01T10:14:45Z',
-    level: 'WARNING',
-    source: 'Anomaly Detector',
-    message: 'Temperature anomaly detected on sensor-003: 65°C',
-    user: 'ai-system',
-    category: 'anomaly'
-  },
-  {
-    id: '3',
-    timestamp: '2024-03-01T10:12:31Z',
-    level: 'ERROR',
-    source: 'Authentication',
-    message: 'Failed login attempt for user admin@company.com',
-    user: 'admin@company.com',
-    category: 'security'
-  },
-  {
-    id: '4',
-    timestamp: '2024-03-01T10:11:15Z',
-    level: 'INFO',
-    source: 'Incident Manager',
-    message: 'Incident INC-001 resolved by Sarah Security',
-    user: 'security@company.com',
-    category: 'incident'
-  },
-  {
-    id: '5',
-    timestamp: '2024-03-01T10:09:22Z',
-    level: 'CRITICAL',
-    source: 'Security Monitor',
-    message: 'Potential data breach detected on gateway-005',
-    user: 'ai-system',
-    category: 'security'
-  }
-];
-
-// Mock report data
-const mockReports = [
-  {
-    id: '1',
-    name: 'Monthly Security Summary',
-    description: 'Comprehensive monthly security incidents and resolution report',
-    generated: '2024-03-01T09:00:00Z',
-    type: 'security',
-    size: '2.3 MB',
-    format: 'PDF'
-  },
-  {
-    id: '2',
-    name: 'Device Performance Analysis',
-    description: 'Weekly device uptime and performance metrics',
-    generated: '2024-02-28T18:00:00Z',
-    type: 'performance',
-    size: '1.8 MB',
-    format: 'Excel'
-  },
-  {
-    id: '3',
-    name: 'Anomaly Detection Report',
-    description: 'Machine learning anomaly detection results and trends',
-    generated: '2024-02-27T12:00:00Z',
-    type: 'anomaly',
-    size: '4.1 MB',
-    format: 'PDF'
-  },
-  {
-    id: '4',
-    name: 'Compliance Audit Log',
-    description: 'Full audit trail for compliance requirements',
-    generated: '2024-02-26T15:30:00Z',
-    type: 'compliance',
-    size: '856 KB',
-    format: 'CSV'
-  }
-];
+const ENTITY_ICON: Record<string, React.ElementType> = {
+  device: Wifi,
+  incident: AlertTriangle,
+  user: User,
+  report: FileText,
+  telemetry: Activity,
+  settings: SettingsIcon,
+};
 
 const ReportsLogs = () => {
-  const [logs] = useState(mockLogs);
-  const [reports] = useState(mockReports);
+  const { entries, loading: logsLoading, isAdmin } = useAuditLog();
+  const { reports, reportTypes, loading: reportsLoading, generating, generateReport, downloadReport } = useReports();
+  const { users } = useUsers();
+  const { toast } = useToast();
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedLevel, setSelectedLevel] = useState<string>('all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedEntity, setSelectedEntity] = useState<string>('all');
+  const [isGenerateOpen, setIsGenerateOpen] = useState(false);
+  const [selectedReportType, setSelectedReportType] = useState<string>('');
+  const [selectedPeriod, setSelectedPeriod] = useState('30');
 
-  const filteredLogs = logs.filter(log => {
-    const matchesSearch = log.message.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         log.source.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         log.user.toLowerCase().includes(searchQuery.toLowerCase());
-    
-    const matchesLevel = selectedLevel === 'all' || log.level.toLowerCase() === selectedLevel;
-    const matchesCategory = selectedCategory === 'all' || log.category === selectedCategory;
+  const emailByUserId = new Map(users.map((u) => [u.user_id, u.email]));
 
-    return matchesSearch && matchesLevel && matchesCategory;
+  const filteredEntries = entries.filter((entry) => {
+    const matchesSearch =
+      entry.action.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (entry.entity_id ?? '').toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesEntity = selectedEntity === 'all' || entry.entity_type === selectedEntity;
+    return matchesSearch && matchesEntity;
   });
 
-  const getLevelBadge = (level: string) => {
-    const variants = {
-      CRITICAL: 'bg-destructive text-destructive-foreground animate-pulse',
-      ERROR: 'bg-destructive text-destructive-foreground',
-      WARNING: 'bg-warning text-warning-foreground',
-      INFO: 'bg-primary text-primary-foreground',
-      DEBUG: 'bg-muted text-muted-foreground'
-    };
+  const entityCounts = entries.reduce<Record<string, number>>((acc, e) => {
+    acc[e.entity_type] = (acc[e.entity_type] ?? 0) + 1;
+    return acc;
+  }, {});
 
-    return (
-      <Badge className={variants[level as keyof typeof variants] || 'bg-muted text-muted-foreground'}>
-        {level}
-      </Badge>
-    );
-  };
-
-  const getCategoryIcon = (category: string) => {
-    switch (category) {
-      case 'security': return <Shield className="w-4 h-4 text-destructive" />;
-      case 'device': return <Activity className="w-4 h-4 text-primary" />;
-      case 'anomaly': return <Zap className="w-4 h-4 text-warning" />;
-      case 'incident': return <AlertTriangle className="w-4 h-4 text-destructive" />;
-      default: return <Database className="w-4 h-4 text-muted-foreground" />;
+  const handleGenerate = async () => {
+    if (!selectedReportType) return;
+    const { error } = await generateReport(selectedReportType, Number(selectedPeriod));
+    if (error) {
+      toast({ title: 'Failed to generate report', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Report generated', description: 'Your report is ready to download.' });
+      setIsGenerateOpen(false);
     }
   };
 
-  const getReportTypeIcon = (type: string) => {
-    switch (type) {
-      case 'security': return <Shield className="w-4 h-4 text-destructive" />;
-      case 'performance': return <Activity className="w-4 h-4 text-primary" />;
-      case 'anomaly': return <Zap className="w-4 h-4 text-warning" />;
-      case 'compliance': return <FileText className="w-4 h-4 text-success" />;
-      default: return <FileText className="w-4 h-4 text-muted-foreground" />;
+  const handleDownload = async (reportId: string) => {
+    const { error } = await downloadReport(reportId);
+    if (error) {
+      toast({ title: 'Failed to download report', description: error, variant: 'destructive' });
     }
   };
 
-  const logCounts = {
-    total: logs.length,
-    critical: logs.filter(l => l.level === 'CRITICAL').length,
-    error: logs.filter(l => l.level === 'ERROR').length,
-    warning: logs.filter(l => l.level === 'WARNING').length
+  const formatSize = (bytes: number | null) => {
+    if (!bytes) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   return (
@@ -193,260 +113,263 @@ const ReportsLogs = () => {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-3xl font-bold">Reports & Logs</h2>
-          <p className="text-muted-foreground">System logs, audit trails, and generated reports</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline">
-            <Calendar className="w-4 h-4 mr-2" />
-            Date Range
-          </Button>
-          <Button className="bg-gradient-primary">
-            <FileText className="w-4 h-4 mr-2" />
-            Generate Report
-          </Button>
+          <p className="text-muted-foreground">Real activity trail and on-demand reports generated from live data</p>
         </div>
       </div>
 
       <Tabs defaultValue="logs" className="space-y-6">
         <TabsList className="glass">
-          <TabsTrigger value="logs">System Logs</TabsTrigger>
+          <TabsTrigger value="logs">Activity Log</TabsTrigger>
           <TabsTrigger value="reports">Generated Reports</TabsTrigger>
-          <TabsTrigger value="audit">Audit Trail</TabsTrigger>
-          <TabsTrigger value="analytics">Log Analytics</TabsTrigger>
         </TabsList>
 
         <TabsContent value="logs" className="space-y-6">
-          {/* Log Stats */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          {!isAdmin ? (
             <Card className="glass shadow-card">
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-muted-foreground">Total Logs</p>
-                    <p className="text-2xl font-bold">{logCounts.total}</p>
-                  </div>
-                  <Database className="w-8 h-8 text-primary" />
-                </div>
+              <CardContent className="p-12 text-center">
+                <ShieldOff className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                <h3 className="text-lg font-semibold mb-2">Admin access required</h3>
+                <p className="text-muted-foreground">
+                  The activity log records real account actions and is only visible to administrators.
+                </p>
               </CardContent>
             </Card>
-
-            <Card className="glass shadow-card">
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-muted-foreground">Critical</p>
-                    <p className="text-2xl font-bold text-destructive">{logCounts.critical}</p>
-                  </div>
-                  <AlertTriangle className="w-8 h-8 text-destructive animate-pulse" />
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="glass shadow-card">
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-muted-foreground">Errors</p>
-                    <p className="text-2xl font-bold text-destructive">{logCounts.error}</p>
-                  </div>
-                  <AlertTriangle className="w-8 h-8 text-destructive" />
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="glass shadow-card">
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-muted-foreground">Warnings</p>
-                    <p className="text-2xl font-bold text-warning">{logCounts.warning}</p>
-                  </div>
-                  <AlertTriangle className="w-8 h-8 text-warning" />
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Search and Filters */}
-          <Card className="glass shadow-card">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-4">
-                <div className="relative flex-1">
-                  <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Search logs by message, source, or user..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-10"
-                  />
-                </div>
-                <Select value={selectedLevel} onValueChange={setSelectedLevel}>
-                  <SelectTrigger className="w-[150px]">
-                    <SelectValue placeholder="All Levels" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Levels</SelectItem>
-                    <SelectItem value="critical">Critical</SelectItem>
-                    <SelectItem value="error">Error</SelectItem>
-                    <SelectItem value="warning">Warning</SelectItem>
-                    <SelectItem value="info">Info</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                  <SelectTrigger className="w-[150px]">
-                    <SelectValue placeholder="All Categories" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Categories</SelectItem>
-                    <SelectItem value="security">Security</SelectItem>
-                    <SelectItem value="device">Device</SelectItem>
-                    <SelectItem value="anomaly">Anomaly</SelectItem>
-                    <SelectItem value="incident">Incident</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button variant="outline">
-                  <Download className="w-4 h-4 mr-2" />
-                  Export
-                </Button>
+          ) : (
+            <>
+              {/* Log Stats */}
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                <Card className="glass shadow-card">
+                  <CardContent className="p-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm font-medium text-muted-foreground">Total Entries</p>
+                        <p className="text-2xl font-bold">{logsLoading ? '...' : entries.length}</p>
+                      </div>
+                      <Database className="w-8 h-8 text-primary" />
+                    </div>
+                  </CardContent>
+                </Card>
+                {(['device', 'incident', 'user', 'report'] as const).map((type) => {
+                  const Icon = ENTITY_ICON[type];
+                  return (
+                    <Card key={type} className="glass shadow-card">
+                      <CardContent className="p-4">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="text-sm font-medium text-muted-foreground capitalize">{type}s</p>
+                            <p className="text-2xl font-bold">{logsLoading ? '...' : entityCounts[type] ?? 0}</p>
+                          </div>
+                          <Icon className="w-8 h-8 text-primary" />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
               </div>
-            </CardContent>
-          </Card>
 
-          {/* Logs Table */}
-          <Card className="glass shadow-card">
-            <CardHeader>
-              <CardTitle>System Logs</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Timestamp</TableHead>
-                    <TableHead>Level</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead>Source</TableHead>
-                    <TableHead>Message</TableHead>
-                    <TableHead>User</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {filteredLogs.map((log) => (
-                    <TableRow key={log.id} className={cn(
-                      log.level === 'CRITICAL' && "border-l-4 border-l-destructive bg-destructive/5"
-                    )}>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-muted-foreground" />
-                          {new Date(log.timestamp).toLocaleString()}
-                        </div>
-                      </TableCell>
-                      <TableCell>{getLevelBadge(log.level)}</TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          {getCategoryIcon(log.category)}
-                          <span className="capitalize">{log.category}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <span className="font-mono text-sm">{log.source}</span>
-                      </TableCell>
-                      <TableCell>
-                        <span className="max-w-md truncate block">{log.message}</span>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
-                          <User className="w-3 h-3 text-muted-foreground" />
-                          {log.user}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="reports" className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {reports.map((report) => (
-              <Card key={report.id} className="glass shadow-card">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    {getReportTypeIcon(report.type)}
-                    {report.name}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-sm text-muted-foreground mb-4">{report.description}</p>
-                  <div className="space-y-2 text-sm">
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Generated:</span>
-                      <span>{new Date(report.generated).toLocaleDateString()}</span>
+              {/* Search and Filters */}
+              <Card className="glass shadow-card">
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-4">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                      <Input
+                        placeholder="Search by action or entity ID..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="pl-10"
+                      />
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Format:</span>
-                      <span>{report.format}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Size:</span>
-                      <span>{report.size}</span>
-                    </div>
-                  </div>
-                  <div className="flex gap-2 mt-4">
-                    <Button size="sm" className="bg-gradient-primary">
-                      <Download className="w-3 h-3 mr-1" />
-                      Download
-                    </Button>
-                    <Button size="sm" variant="outline">
-                      <Eye className="w-3 h-3 mr-1" />
-                      Preview
-                    </Button>
+                    <Select value={selectedEntity} onValueChange={setSelectedEntity}>
+                      <SelectTrigger className="w-[160px]">
+                        <SelectValue placeholder="All Types" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Types</SelectItem>
+                        <SelectItem value="device">Device</SelectItem>
+                        <SelectItem value="incident">Incident</SelectItem>
+                        <SelectItem value="user">User</SelectItem>
+                        <SelectItem value="report">Report</SelectItem>
+                        <SelectItem value="telemetry">Telemetry</SelectItem>
+                        <SelectItem value="settings">Settings</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                 </CardContent>
               </Card>
-            ))}
+
+              {/* Logs Table */}
+              <Card className="glass shadow-card">
+                <CardHeader>
+                  <CardTitle>Activity Log</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Timestamp</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Action</TableHead>
+                        <TableHead>Actor</TableHead>
+                        <TableHead>Entity</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {logsLoading ? (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center py-8">
+                            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
+                          </TableCell>
+                        </TableRow>
+                      ) : filteredEntries.map((entry) => {
+                        const Icon = ENTITY_ICON[entry.entity_type] ?? Database;
+                        return (
+                          <TableRow key={entry.id}>
+                            <TableCell>
+                              <div className="flex items-center gap-1">
+                                <Clock className="w-3 h-3 text-muted-foreground" />
+                                {new Date(entry.created_at).toLocaleString()}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <Icon className="w-4 h-4 text-primary" />
+                                <span className="capitalize">{entry.entity_type}</span>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="secondary" className="font-mono text-xs">{entry.action}</Badge>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-1 text-sm">
+                                <User className="w-3 h-3 text-muted-foreground" />
+                                {entry.actor_user_id ? emailByUserId.get(entry.actor_user_id) ?? entry.actor_user_id : 'system'}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <span className="font-mono text-xs text-muted-foreground">{entry.entity_id?.slice(0, 8) ?? '—'}</span>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                  {!logsLoading && filteredEntries.length === 0 && (
+                    <div className="text-center py-8 text-muted-foreground">
+                      No activity recorded yet — actions like creating a device or updating an incident will show up here.
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent value="reports" className="space-y-6">
+          <div className="flex justify-end">
+            <Dialog open={isGenerateOpen} onOpenChange={setIsGenerateOpen}>
+              <DialogTrigger asChild>
+                <Button className="bg-gradient-primary">
+                  <Plus className="w-4 h-4 mr-2" />
+                  Generate Report
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="glass">
+                <DialogHeader>
+                  <DialogTitle>Generate a Report</DialogTitle>
+                  <DialogDescription>
+                    Built from your real incident, device, and telemetry data for the period you choose.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Report Type</label>
+                    <Select value={selectedReportType} onValueChange={setSelectedReportType}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select a report type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {reportTypes.map((type) => (
+                          <SelectItem key={type.id} value={type.id}>
+                            {type.name} ({type.format.toUpperCase()})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {selectedReportType && (
+                      <p className="text-xs text-muted-foreground">
+                        {reportTypes.find((t) => t.id === selectedReportType)?.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium">Period</label>
+                    <Select value={selectedPeriod} onValueChange={setSelectedPeriod}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="7">Last 7 days</SelectItem>
+                        <SelectItem value="30">Last 30 days</SelectItem>
+                        <SelectItem value="90">Last 90 days</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <Button className="w-full bg-gradient-primary" onClick={handleGenerate} disabled={!selectedReportType || generating}>
+                    {generating ? 'Generating...' : 'Generate'}
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
-        </TabsContent>
 
-        <TabsContent value="audit" className="space-y-6">
-          <Card className="glass shadow-card">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Archive className="w-5 h-5" />
-                Audit Trail
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-center py-12">
-                <Archive className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">Audit Trail Coming Soon</h3>
-                <p className="text-muted-foreground">
-                  Comprehensive audit logging and compliance tracking will be available here.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="analytics" className="space-y-6">
-          <Card className="glass shadow-card">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Activity className="w-5 h-5" />
-                Log Analytics
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-center py-12">
-                <Activity className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">Analytics Dashboard Coming Soon</h3>
-                <p className="text-muted-foreground">
-                  Advanced log analytics, trends, and insights will be available here.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
+          {reportsLoading ? (
+            <div className="text-center py-12">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
+            </div>
+          ) : reports.length === 0 ? (
+            <Card className="glass shadow-card">
+              <CardContent className="p-12 text-center">
+                <FileText className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                <h3 className="text-lg font-semibold mb-2">No reports yet</h3>
+                <p className="text-muted-foreground">Generate your first report from real account data.</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {reports.map((report) => (
+                <Card key={report.id} className="glass shadow-card">
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      {report.format === 'pdf' ? <FileText className="w-4 h-4 text-destructive" /> : <Database className="w-4 h-4 text-primary" />}
+                      {report.name}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-sm text-muted-foreground mb-4">{report.description}</p>
+                    <div className="space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Period:</span>
+                        <span>{new Date(report.period_start).toLocaleDateString()} – {new Date(report.period_end).toLocaleDateString()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Format:</span>
+                        <span className="uppercase">{report.format}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Size:</span>
+                        <span>{formatSize(report.size_bytes)}</span>
+                      </div>
+                    </div>
+                    <Button size="sm" className="bg-gradient-primary mt-4" onClick={() => handleDownload(report.id)}>
+                      <Download className="w-3 h-3 mr-1" />
+                      Download
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
         </TabsContent>
       </Tabs>
     </div>

@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/integrations/supabase/client'
 import { useAuth } from './useAuth'
 
@@ -7,12 +8,14 @@ export interface Device {
   name: string
   device_type: string
   firmware_version?: string
+  vendor?: string
+  product?: string
   location?: string
   api_key: string
   status: 'online' | 'offline' | 'maintenance'
   owner_id: string
   last_heartbeat?: string
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
   created_at: string
   updated_at: string
   stats?: {
@@ -22,110 +25,126 @@ export interface Device {
   }
 }
 
-export function useDevices() {
-  const [devices, setDevices] = useState<Device[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const { session } = useAuth()
+export const DEVICES_QUERY_KEY = ['devices'] as const
 
-  const fetchDevices = async () => {
+async function fetchDevicesFromApi(): Promise<Device[]> {
+  const { data, error } = await supabase.functions.invoke('device-management', {
+    body: { path: '/devices' }
+  })
+
+  if (error) throw new Error(error.message)
+  return data.devices || []
+}
+
+export function useDevices() {
+  const { session } = useAuth()
+  const queryClient = useQueryClient()
+
+  const {
+    data: devices = [],
+    isLoading: loading,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: DEVICES_QUERY_KEY,
+    queryFn: fetchDevicesFromApi,
+    enabled: !!session,
+  })
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: DEVICES_QUERY_KEY })
+
+  // Live-update the device list (and its telemetry-derived stats) whenever
+  // a device changes or new telemetry comes in, instead of requiring a
+  // manual refresh. RLS still scopes which rows a given user's channel
+  // actually receives events for.
+  useEffect(() => {
     if (!session) return
 
-    try {
-      setLoading(true)
-      
-      const { data, error } = await supabase.functions.invoke('device-management', {
-        body: { path: '/devices' }
-      })
+    const channel = supabase
+      .channel('devices-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'devices' }, invalidate)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'telemetry' }, invalidate)
+      .subscribe()
 
-      if (error) {
-        throw new Error(error.message)
-      }
-
-      setDevices(data.devices || [])
-    } catch (err) {
-      console.error('Error fetching devices:', err)
-      setError(err instanceof Error ? err.message : 'Unknown error')
-    } finally {
-      setLoading(false)
+    return () => {
+      supabase.removeChannel(channel)
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session])
 
-  const createDevice = async (deviceData: {
-    name: string
-    device_type: string
-    firmware_version?: string
-    location?: string
-    metadata?: Record<string, any>
-  }) => {
-    if (!session) return { error: 'No session' }
-
-    try {
+  const createMutation = useMutation({
+    mutationFn: async (deviceData: {
+      name: string
+      device_type: string
+      firmware_version?: string
+      location?: string
+      metadata?: Record<string, unknown>
+    }) => {
       const { data, error } = await supabase.functions.invoke('device-management', {
         body: { path: '/devices', method: 'POST', data: deviceData }
       })
+      if (error) throw new Error(error.message)
+      return data.device
+    },
+    onSuccess: invalidate,
+  })
 
-      if (error) {
-        throw new Error(error.message)
-      }
+  const updateMutation = useMutation({
+    mutationFn: async ({ deviceId, updates }: { deviceId: string; updates: Partial<Device> }) => {
+      const { data, error } = await supabase.functions.invoke('device-management', {
+        body: { path: `/devices/${deviceId}`, method: 'PUT', data: updates }
+      })
+      if (error) throw new Error(error.message)
+      return data.device
+    },
+    onSuccess: invalidate,
+  })
 
-      await fetchDevices()
-      return { data: data.device, error: null }
+  const deleteMutation = useMutation({
+    mutationFn: async (deviceId: string) => {
+      const { error } = await supabase.functions.invoke('device-management', {
+        body: { path: `/devices/${deviceId}`, method: 'DELETE' }
+      })
+      if (error) throw new Error(error.message)
+    },
+    onSuccess: invalidate,
+  })
+
+  const createDevice = async (deviceData: Parameters<typeof createMutation.mutateAsync>[0]) => {
+    if (!session) return { data: null, error: 'No session' }
+    try {
+      const data = await createMutation.mutateAsync(deviceData)
+      return { data, error: null }
     } catch (err) {
-      const error = err instanceof Error ? err.message : 'Unknown error'
-      return { data: null, error }
+      return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
     }
   }
 
   const updateDevice = async (deviceId: string, updates: Partial<Device>) => {
-    if (!session) return { error: 'No session' }
-
+    if (!session) return { data: null, error: 'No session' }
     try {
-      const { data, error } = await supabase.functions.invoke('device-management', {
-        body: { path: `/devices/${deviceId}`, method: 'PUT', data: updates }
-      })
-
-      if (error) {
-        throw new Error(error.message)
-      }
-
-      await fetchDevices()
-      return { data: data.device, error: null }
+      const data = await updateMutation.mutateAsync({ deviceId, updates })
+      return { data, error: null }
     } catch (err) {
-      const error = err instanceof Error ? err.message : 'Unknown error'
-      return { data: null, error }
+      return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
     }
   }
 
   const deleteDevice = async (deviceId: string) => {
     if (!session) return { error: 'No session' }
-
     try {
-      const { error } = await supabase.functions.invoke('device-management', {
-        body: { path: `/devices/${deviceId}`, method: 'DELETE' }
-      })
-
-      if (error) {
-        throw new Error(error.message)
-      }
-
-      await fetchDevices()
+      await deleteMutation.mutateAsync(deviceId)
       return { error: null }
     } catch (err) {
-      const error = err instanceof Error ? err.message : 'Unknown error'
-      return { error }
+      return { error: err instanceof Error ? err.message : 'Unknown error' }
     }
   }
-
-  useEffect(() => {
-    fetchDevices()
-  }, [session])
 
   return {
     devices,
     loading,
-    error,
-    fetchDevices,
+    error: queryError instanceof Error ? queryError.message : null,
+    fetchDevices: refetch,
     createDevice,
     updateDevice,
     deleteDevice,

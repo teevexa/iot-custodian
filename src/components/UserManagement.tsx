@@ -4,15 +4,15 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { 
-  Table, 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from '@/components/ui/table';
-import { 
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -20,17 +20,28 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  Users, 
-  UserPlus, 
-  Search, 
+import {
+  Users,
+  UserPlus,
+  Search,
   Filter,
   MoreHorizontal,
   Shield,
@@ -38,68 +49,27 @@ import {
   Clock,
   Mail,
   Key,
-  Edit,
   Trash2
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
-
-// Mock user data
-const mockUsers = [
-  {
-    id: '1',
-    email: 'admin@company.com',
-    full_name: 'John Admin',
-    role: 'admin' as const,
-    created_at: '2024-01-15T10:00:00Z',
-    last_login: '2024-03-01T09:30:00Z',
-    status: 'active',
-    devices_managed: 45
-  },
-  {
-    id: '2',
-    email: 'security@company.com',
-    full_name: 'Sarah Security',
-    role: 'security_analyst' as const,
-    created_at: '2024-02-01T14:00:00Z',
-    last_login: '2024-03-01T08:15:00Z',
-    status: 'active',
-    devices_managed: 0
-  },
-  {
-    id: '3',
-    email: 'deviceowner@company.com',
-    full_name: 'Mike Owner',
-    role: 'device_owner' as const,
-    created_at: '2024-02-15T16:30:00Z',
-    last_login: '2024-02-28T17:45:00Z',
-    status: 'active',
-    devices_managed: 12
-  },
-  {
-    id: '4',
-    email: 'analyst@company.com',
-    full_name: 'Emma Analyst',
-    role: 'security_analyst' as const,
-    created_at: '2024-03-01T11:00:00Z',
-    last_login: null,
-    status: 'pending',
-    devices_managed: 0
-  }
-];
+import { useUsers, ManagedUser } from '@/hooks/useUsers';
+import { useAuth } from '@/hooks/useAuth';
+import { useToast } from '@/hooks/use-toast';
 
 const UserManagement = () => {
-  const [users] = useState(mockUsers);
+  const { users, loading, inviteUser, updateUserRole, deleteUser } = useUsers();
+  const { user: currentUser, resetPassword } = useAuth();
+  const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRole, setSelectedRole] = useState<string>('all');
-  const [selectedUser, setSelectedUser] = useState<any>(null);
+  const [selectedUser, setSelectedUser] = useState<ManagedUser | null>(null);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [isInviting, setIsInviting] = useState(false);
+  const [inviteForm, setInviteForm] = useState({ full_name: '', email: '', role: 'device_owner' as ManagedUser['role'] });
 
   const filteredUsers = users.filter(user => {
     const matchesSearch = user.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          user.email.toLowerCase().includes(searchQuery.toLowerCase());
-    
     const matchesRole = selectedRole === 'all' || user.role === selectedRole;
-
     return matchesSearch && matchesRole;
   });
 
@@ -109,11 +79,9 @@ const UserManagement = () => {
       security_analyst: 'bg-warning text-warning-foreground',
       device_owner: 'bg-primary text-primary-foreground'
     };
-
-    const displayRole = role.replace('_', ' ').split(' ').map(word => 
+    const displayRole = role.replace('_', ' ').split(' ').map(word =>
       word.charAt(0).toUpperCase() + word.slice(1)
     ).join(' ');
-
     return (
       <Badge className={variants[role as keyof typeof variants] || 'bg-muted text-muted-foreground'}>
         {displayRole}
@@ -125,9 +93,7 @@ const UserManagement = () => {
     const variants = {
       active: 'bg-success text-success-foreground',
       pending: 'bg-warning text-warning-foreground',
-      inactive: 'bg-muted text-muted-foreground'
     };
-
     return (
       <Badge className={variants[status as keyof typeof variants] || 'bg-muted text-muted-foreground'}>
         {status.charAt(0).toUpperCase() + status.slice(1)}
@@ -142,6 +108,50 @@ const UserManagement = () => {
     admins: users.filter(u => u.role === 'admin').length
   };
 
+  const handleInvite = async () => {
+    if (!inviteForm.email || !inviteForm.full_name) {
+      toast({ title: 'Missing fields', description: 'Full name and email are required.', variant: 'destructive' });
+      return;
+    }
+    setIsInviting(true);
+    const { error } = await inviteUser(inviteForm);
+    setIsInviting(false);
+    if (error) {
+      toast({ title: 'Failed to invite user', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Invitation sent', description: `${inviteForm.email} will receive an email to set up their account.` });
+      setInviteForm({ full_name: '', email: '', role: 'device_owner' });
+      setIsCreateDialogOpen(false);
+    }
+  };
+
+  const handleRoleChange = async (user: ManagedUser, role: ManagedUser['role']) => {
+    const { error } = await updateUserRole(user.user_id, role);
+    if (error) {
+      toast({ title: 'Failed to update role', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'Role updated', description: `${user.email} is now ${role.replace('_', ' ')}.` });
+    }
+  };
+
+  const handleResetPassword = async (user: ManagedUser) => {
+    const { error } = await resetPassword(user.email);
+    if (error) {
+      toast({ title: 'Failed to send reset email', description: error.message, variant: 'destructive' });
+    } else {
+      toast({ title: 'Password reset email sent', description: `Sent to ${user.email}.` });
+    }
+  };
+
+  const handleDelete = async (user: ManagedUser) => {
+    const { error } = await deleteUser(user.user_id);
+    if (error) {
+      toast({ title: 'Failed to delete user', description: error, variant: 'destructive' });
+    } else {
+      toast({ title: 'User deleted', description: `${user.email} has been removed.` });
+    }
+  };
+
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
@@ -154,30 +164,41 @@ const UserManagement = () => {
           <DialogTrigger asChild>
             <Button className="bg-gradient-primary">
               <UserPlus className="w-4 h-4 mr-2" />
-              Add User
+              Invite User
             </Button>
           </DialogTrigger>
           <DialogContent className="glass">
             <DialogHeader>
-              <DialogTitle>Create New User</DialogTitle>
+              <DialogTitle>Invite a New User</DialogTitle>
               <DialogDescription>
-                Add a new user to the security platform.
+                They'll receive a real email with a link to set their password and sign in.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label htmlFor="full_name">Full Name</Label>
-                  <Input id="full_name" placeholder="John Doe" />
+                  <Input
+                    id="full_name"
+                    placeholder="John Doe"
+                    value={inviteForm.full_name}
+                    onChange={(e) => setInviteForm({ ...inviteForm, full_name: e.target.value })}
+                  />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="email">Email</Label>
-                  <Input id="email" type="email" placeholder="john@company.com" />
+                  <Input
+                    id="email"
+                    type="email"
+                    placeholder="john@company.com"
+                    value={inviteForm.email}
+                    onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                  />
                 </div>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="role">Role</Label>
-                <Select>
+                <Select value={inviteForm.role} onValueChange={(value) => setInviteForm({ ...inviteForm, role: value as ManagedUser['role'] })}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select role" />
                   </SelectTrigger>
@@ -189,7 +210,9 @@ const UserManagement = () => {
                 </Select>
               </div>
               <div className="flex gap-2 pt-4">
-                <Button className="bg-gradient-primary">Create User</Button>
+                <Button className="bg-gradient-primary" onClick={handleInvite} disabled={isInviting}>
+                  {isInviting ? 'Sending invite...' : 'Send Invite'}
+                </Button>
                 <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
                   Cancel
                 </Button>
@@ -206,43 +229,40 @@ const UserManagement = () => {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Total Users</p>
-                <p className="text-2xl font-bold">{userCounts.total}</p>
+                <p className="text-2xl font-bold">{loading ? '...' : userCounts.total}</p>
               </div>
               <Users className="w-8 h-8 text-primary" />
             </div>
           </CardContent>
         </Card>
-
         <Card className="glass shadow-card">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Active</p>
-                <p className="text-2xl font-bold text-success">{userCounts.active}</p>
+                <p className="text-2xl font-bold text-success">{loading ? '...' : userCounts.active}</p>
               </div>
               <Activity className="w-8 h-8 text-success" />
             </div>
           </CardContent>
         </Card>
-
         <Card className="glass shadow-card">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Pending</p>
-                <p className="text-2xl font-bold text-warning">{userCounts.pending}</p>
+                <p className="text-2xl font-bold text-warning">{loading ? '...' : userCounts.pending}</p>
               </div>
               <Clock className="w-8 h-8 text-warning" />
             </div>
           </CardContent>
         </Card>
-
         <Card className="glass shadow-card">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-sm font-medium text-muted-foreground">Admins</p>
-                <p className="text-2xl font-bold text-destructive">{userCounts.admins}</p>
+                <p className="text-2xl font-bold text-destructive">{loading ? '...' : userCounts.admins}</p>
               </div>
               <Shield className="w-8 h-8 text-destructive" />
             </div>
@@ -274,7 +294,7 @@ const UserManagement = () => {
                 <SelectItem value="device_owner">Device Owner</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline">
+            <Button variant="outline" disabled>
               <Filter className="w-4 h-4 mr-2" />
               More Filters
             </Button>
@@ -295,12 +315,18 @@ const UserManagement = () => {
                 <TableHead>Role</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Devices</TableHead>
-                <TableHead>Last Login</TableHead>
+                <TableHead>Last Sign-in</TableHead>
                 <TableHead>Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredUsers.map((user) => (
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center py-8">
+                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto"></div>
+                  </TableCell>
+                </TableRow>
+              ) : filteredUsers.map((user) => (
                 <TableRow key={user.id}>
                   <TableCell>
                     <div className="flex items-center gap-3">
@@ -329,14 +355,14 @@ const UserManagement = () => {
                   <TableCell>
                     <div className="flex items-center gap-1">
                       <Clock className="w-3 h-3 text-muted-foreground" />
-                      {user.last_login ? new Date(user.last_login).toLocaleDateString() : 'Never'}
+                      {user.last_sign_in_at ? new Date(user.last_sign_in_at).toLocaleDateString() : 'Never'}
                     </div>
                   </TableCell>
                   <TableCell>
                     <Dialog>
                       <DialogTrigger asChild>
-                        <Button 
-                          variant="ghost" 
+                        <Button
+                          variant="ghost"
                           size="sm"
                           onClick={() => setSelectedUser(user)}
                         >
@@ -347,7 +373,7 @@ const UserManagement = () => {
                         <DialogHeader>
                           <DialogTitle>User Details: {selectedUser?.full_name || selectedUser?.email}</DialogTitle>
                           <DialogDescription>
-                            Manage user permissions and account settings.
+                            Manage this user's role and account access.
                           </DialogDescription>
                         </DialogHeader>
                         {selectedUser && (
@@ -362,10 +388,6 @@ const UserManagement = () => {
                                 <p className="text-sm text-muted-foreground">{selectedUser.email}</p>
                               </div>
                               <div>
-                                <label className="text-sm font-medium">Role</label>
-                                <div className="mt-1">{getRoleBadge(selectedUser.role)}</div>
-                              </div>
-                              <div>
                                 <label className="text-sm font-medium">Status</label>
                                 <div className="mt-1">{getStatusBadge(selectedUser.status)}</div>
                               </div>
@@ -374,23 +396,58 @@ const UserManagement = () => {
                                 <p className="text-sm text-muted-foreground">{selectedUser.devices_managed}</p>
                               </div>
                               <div>
-                                <label className="text-sm font-medium">Created</label>
+                                <label className="text-sm font-medium">Joined</label>
                                 <p className="text-sm text-muted-foreground">{new Date(selectedUser.created_at).toLocaleDateString()}</p>
+                              </div>
+                              <div>
+                                <label className="text-sm font-medium">Role</label>
+                                <Select
+                                  value={selectedUser.role}
+                                  onValueChange={(value) => handleRoleChange(selectedUser, value as ManagedUser['role'])}
+                                >
+                                  <SelectTrigger className="mt-1">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="admin">Administrator</SelectItem>
+                                    <SelectItem value="security_analyst">Security Analyst</SelectItem>
+                                    <SelectItem value="device_owner">Device Owner</SelectItem>
+                                  </SelectContent>
+                                </Select>
                               </div>
                             </div>
                             <div className="flex gap-2 pt-4">
-                              <Button size="sm" className="bg-gradient-primary">
-                                <Edit className="w-3 h-3 mr-1" />
-                                Edit User
-                              </Button>
-                              <Button size="sm" variant="outline">
+                              <Button size="sm" variant="outline" onClick={() => handleResetPassword(selectedUser)}>
                                 <Key className="w-3 h-3 mr-1" />
-                                Reset Password
+                                Send Password Reset
                               </Button>
-                              <Button size="sm" variant="outline" className="text-destructive border-destructive">
-                                <Trash2 className="w-3 h-3 mr-1" />
-                                Delete
-                              </Button>
+                              <AlertDialog>
+                                <AlertDialogTrigger asChild>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-destructive border-destructive"
+                                    disabled={selectedUser.user_id === currentUser?.id}
+                                  >
+                                    <Trash2 className="w-3 h-3 mr-1" />
+                                    Delete
+                                  </Button>
+                                </AlertDialogTrigger>
+                                <AlertDialogContent>
+                                  <AlertDialogHeader>
+                                    <AlertDialogTitle>Delete {selectedUser.email}?</AlertDialogTitle>
+                                    <AlertDialogDescription>
+                                      This permanently removes their account and access. This cannot be undone.
+                                    </AlertDialogDescription>
+                                  </AlertDialogHeader>
+                                  <AlertDialogFooter>
+                                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                                    <AlertDialogAction onClick={() => handleDelete(selectedUser)}>
+                                      Delete
+                                    </AlertDialogAction>
+                                  </AlertDialogFooter>
+                                </AlertDialogContent>
+                              </AlertDialog>
                             </div>
                           </div>
                         )}
@@ -404,7 +461,7 @@ const UserManagement = () => {
         </CardContent>
       </Card>
 
-      {filteredUsers.length === 0 && (
+      {!loading && filteredUsers.length === 0 && (
         <Card className="glass shadow-card">
           <CardContent className="p-12 text-center">
             <Users className="w-12 h-12 text-muted-foreground mx-auto mb-4" />

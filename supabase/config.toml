@@ -1,1 +1,9 @@
-project_id = "pvdqxdobfnyiuzshcuia"
+project_id = "qzhtseyxakizjvmmurid"
+
+# Devices authenticate with their own x-device-api-key (checked in the
+# function itself) — they have no Supabase user session, so the platform's
+# default JWT gateway check must be off here or no real device could ever
+# reach this endpoint. Every other function keeps the default (JWT
+# required) since those are only ever called by signed-in app users.
+[functions.telemetry-ingestion]
+verify_jwt = false

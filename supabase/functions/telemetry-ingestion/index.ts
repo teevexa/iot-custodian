@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { dispatchAlert } from '../_shared/alertRouting.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,7 +10,37 @@ const corsHeaders = {
 interface TelemetryData {
   deviceId: string;
   timestamp?: string;
-  sensorData: Record<string, any>;
+  sensorData: Record<string, unknown>;
+}
+
+// A device/metric pair needs this many real readings before its learned
+// EWMA baseline is trusted over the domain-knowledge fallback thresholds —
+// "learns normal over the device's first days" for a device reporting
+// every few minutes lands around this many samples within a day or two.
+const WARMUP_SAMPLES = 15
+// Weight given to the newest reading in the EWMA update. Lower = slower-
+// moving baseline, less sensitive to one-off spikes.
+const EWMA_ALPHA = 0.15
+// A z-score at this many standard deviations maps to a full 1.0 score.
+const Z_SCORE_SCALE = 4
+// A reading scoring above this against its current baseline is excluded
+// from that baseline's EWMA update, so sustained anomalies can't drag the
+// "normal" range toward themselves.
+const POISON_GUARD_SCORE = 0.5
+
+interface MetricExplanation {
+  metric: string
+  value: number
+  mode: 'warmup' | 'baseline'
+  mean?: number
+  stddev?: number
+  zScore?: number
+  score: number
+}
+
+interface AnomalyExplanation {
+  metrics: MetricExplanation[]
+  primaryFactor: string | null
 }
 
 serve(async (req) => {
@@ -36,7 +67,7 @@ serve(async (req) => {
     // Verify device API key
     const { data: device, error: deviceError } = await supabase
       .from('devices')
-      .select('id, name, status')
+      .select('id, name, status, owner_id')
       .eq('api_key', deviceApiKey)
       .single()
 
@@ -50,9 +81,23 @@ serve(async (req) => {
     // Parse telemetry data
     const telemetryData: TelemetryData = await req.json()
 
-    // Basic anomaly detection (simple threshold-based)
-    const anomalyScore = calculateAnomalyScore(telemetryData.sensorData)
-    const isAnomaly = anomalyScore > 0.7
+    // Platform-configured threshold (System Settings → Monitoring), with a
+    // safe fallback if the settings row is ever missing.
+    const { data: settingsRow } = await supabase
+      .from('system_settings')
+      .select('settings')
+      .eq('id', 1)
+      .single()
+    const anomalyThreshold = Number(settingsRow?.settings?.anomalyThreshold ?? 0.7)
+    const autoIncidentCreation = settingsRow?.settings?.autoIncidentCreation ?? true
+
+    // Per-device, per-metric baseline scoring (see scoreAndUpdateBaselines).
+    const { score: anomalyScore, explanation } = await scoreAndUpdateBaselines(
+      supabase,
+      device.id,
+      telemetryData.sensorData
+    )
+    const isAnomaly = anomalyScore > anomalyThreshold
 
     // Insert telemetry data
     const { data: telemetry, error: telemetryError } = await supabase
@@ -62,7 +107,8 @@ serve(async (req) => {
         timestamp: telemetryData.timestamp || new Date().toISOString(),
         sensor_data: telemetryData.sensorData,
         anomaly_score: anomalyScore,
-        is_anomaly: isAnomaly
+        is_anomaly: isAnomaly,
+        anomaly_explanation: explanation
       })
       .select()
       .single()
@@ -80,25 +126,52 @@ serve(async (req) => {
       })
       .eq('id', device.id)
 
-    // Create incident if anomaly detected
-    if (isAnomaly) {
-      const { error: incidentError } = await supabase
+    // Create incident if anomaly detected (unless disabled in settings)
+    if (isAnomaly && autoIncidentCreation) {
+      const { data: incident, error: incidentError } = await supabase
         .from('incidents')
         .insert({
           title: `Anomaly detected on ${device.name}`,
-          description: `Anomaly score: ${anomalyScore.toFixed(2)}. Sensor readings outside normal parameters.`,
+          description: describeAnomaly(explanation),
           device_id: device.id,
           alert_level: anomalyScore > 0.9 ? 'critical' : 'warning',
           metadata: {
             anomaly_score: anomalyScore,
+            anomaly_explanation: explanation,
             sensor_data: telemetryData.sensorData,
             telemetry_id: telemetry.id
           }
         })
+        .select()
+        .single()
 
       if (incidentError) {
         console.error('Failed to create incident:', incidentError)
+      } else {
+        // No actor_user_id — this incident was opened by the detection
+        // pipeline, not a person.
+        await supabase.from('audit_log').insert({
+          action: 'incident.auto_created',
+          entity_type: 'incident',
+          entity_id: incident.id,
+          metadata: { device_id: device.id, anomaly_score: anomalyScore, primary_factor: explanation.primaryFactor },
+        })
+
+        await dispatchAlert(supabase, device.owner_id, {
+          id: incident.id,
+          title: incident.title,
+          description: incident.description,
+          alert_level: incident.alert_level,
+          device_name: device.name,
+        })
       }
+
+      // A single device tripping its own baseline is one story. Several of
+      // the same owner's devices tripping theirs within a short window is a
+      // structurally different one — a shared root cause (network event,
+      // coordinated attack, bad firmware push) that no per-device threshold
+      // can see on its own.
+      await checkFleetCorrelation(supabase, device.owner_id, device.id, device.name)
     }
 
     return new Response(
@@ -106,7 +179,8 @@ serve(async (req) => {
         success: true,
         telemetry_id: telemetry.id,
         anomaly_detected: isAnomaly,
-        anomaly_score: anomalyScore
+        anomaly_score: anomalyScore,
+        explanation
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     )
@@ -120,36 +194,252 @@ serve(async (req) => {
   }
 })
 
-function calculateAnomalyScore(sensorData: Record<string, any>): number {
-  // Simple anomaly detection based on sensor thresholds
-  let anomalyScore = 0
-  
-  // Temperature anomaly (assuming normal range 18-30°C)
-  if (sensorData.temperature) {
-    const temp = parseFloat(sensorData.temperature)
-    if (temp < 0 || temp > 50) anomalyScore += 0.4
-    else if (temp < 10 || temp > 40) anomalyScore += 0.2
+// Pulls out every numeric-looking sensor reading, since sensor_data's shape
+// varies by device type (sensors report temperature/humidity, cameras
+// report storage_usage, network gear reports throughput, ...) — anything
+// that parses as a finite number is a candidate metric to baseline.
+function extractNumericMetrics(sensorData: Record<string, unknown>): Record<string, number> {
+  const metrics: Record<string, number> = {}
+  for (const [key, raw] of Object.entries(sensorData ?? {})) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      metrics[key] = raw
+    } else if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
+      metrics[key] = Number(raw)
+    }
+  }
+  return metrics
+}
+
+// Domain-knowledge fallback, used only while a metric's per-device baseline
+// is still warming up (fewer than WARMUP_SAMPLES readings seen). Once a
+// device has enough history, its own learned baseline takes over.
+function staticThresholdScore(metric: string, value: number): number {
+  switch (metric) {
+    case 'temperature':
+      if (value < 0 || value > 50) return 0.4
+      if (value < 10 || value > 40) return 0.2
+      return 0
+    case 'cpu_usage':
+      if (value > 95) return 0.3
+      if (value > 85) return 0.1
+      return 0
+    case 'memory_usage':
+      if (value > 95) return 0.3
+      if (value > 85) return 0.1
+      return 0
+    case 'network_traffic':
+      return value > 1000000 ? 0.2 : 0
+    default:
+      return 0
+  }
+}
+
+// Scores each numeric metric against this device's own rolling baseline
+// (EWMA mean/variance), then updates that baseline with the new reading.
+// Returns the worst-offending metric's score as the overall anomaly score,
+// plus a full explanation of every metric that was evaluated.
+async function scoreAndUpdateBaselines(
+  supabase: SupabaseClient,
+  deviceId: string,
+  sensorData: Record<string, unknown>
+): Promise<{ score: number; explanation: AnomalyExplanation }> {
+  const metrics = extractNumericMetrics(sensorData)
+  const metricNames = Object.keys(metrics)
+  if (metricNames.length === 0) {
+    return { score: 0, explanation: { metrics: [], primaryFactor: null } }
   }
 
-  // CPU usage anomaly (assuming normal range 0-80%)
-  if (sensorData.cpu_usage) {
-    const cpu = parseFloat(sensorData.cpu_usage)
-    if (cpu > 95) anomalyScore += 0.3
-    else if (cpu > 85) anomalyScore += 0.1
+  const { data: existingBaselines } = await supabase
+    .from('device_metric_baselines')
+    .select('metric_name, sample_count, ewma_mean, ewma_variance')
+    .eq('device_id', deviceId)
+    .in('metric_name', metricNames)
+
+  const baselineByMetric = new Map((existingBaselines ?? []).map((b) => [b.metric_name, b]))
+
+  const explanations: MetricExplanation[] = []
+  const upserts: Record<string, unknown>[] = []
+
+  for (const metric of metricNames) {
+    const value = metrics[metric]
+    const existing = baselineByMetric.get(metric)
+    const sampleCount = existing?.sample_count ?? 0
+    const oldMean = existing?.ewma_mean ?? value
+    const oldVar = existing?.ewma_variance ?? 0
+
+    let score: number
+    let mode: 'warmup' | 'baseline'
+    let zScore: number | undefined
+    let stddev: number | undefined
+
+    if (sampleCount >= WARMUP_SAMPLES) {
+      mode = 'baseline'
+      // Floor stddev so a metric that's been rock-steady doesn't produce
+      // wild z-scores from a single-unit wobble.
+      stddev = Math.max(Math.sqrt(oldVar), Math.abs(oldMean) * 0.02, 0.01)
+      zScore = (value - oldMean) / stddev
+      score = Math.min(1, Math.abs(zScore) / Z_SCORE_SCALE)
+    } else {
+      mode = 'warmup'
+      score = staticThresholdScore(metric, value)
+    }
+
+    explanations.push({
+      metric,
+      value,
+      mode,
+      mean: sampleCount > 0 ? Number(oldMean.toFixed(3)) : undefined,
+      stddev: stddev !== undefined ? Number(stddev.toFixed(3)) : undefined,
+      zScore: zScore !== undefined ? Number(zScore.toFixed(2)) : undefined,
+      score: Number(score.toFixed(3)),
+    })
+
+    // EWMA update runs for every "normal-looking" reading, including
+    // during warmup, so the baseline keeps building toward "learned". A
+    // reading that already looks clearly anomalous against the current
+    // baseline is deliberately excluded — otherwise a sustained fault or
+    // attack would gradually retrain the baseline to treat "abnormal" as
+    // normal (classic anomaly-detection poisoning), weakening detection
+    // exactly when it matters most.
+    if (mode === 'warmup' || score <= POISON_GUARD_SCORE) {
+      const delta = value - oldMean
+      const newMean = oldMean + EWMA_ALPHA * delta
+      const newVar = (1 - EWMA_ALPHA) * (oldVar + EWMA_ALPHA * delta * delta)
+
+      upserts.push({
+        device_id: deviceId,
+        metric_name: metric,
+        sample_count: sampleCount + 1,
+        ewma_mean: newMean,
+        ewma_variance: newVar,
+        updated_at: new Date().toISOString(),
+      })
+    }
   }
 
-  // Memory usage anomaly (assuming normal range 0-85%)
-  if (sensorData.memory_usage) {
-    const memory = parseFloat(sensorData.memory_usage)
-    if (memory > 95) anomalyScore += 0.3
-    else if (memory > 85) anomalyScore += 0.1
+  if (upserts.length > 0) {
+    const { error } = await supabase
+      .from('device_metric_baselines')
+      .upsert(upserts, { onConflict: 'device_id,metric_name' })
+    if (error) console.error('Failed to update device baselines:', error)
   }
 
-  // Network anomaly (unusual traffic patterns)
-  if (sensorData.network_traffic) {
-    const traffic = parseFloat(sensorData.network_traffic)
-    if (traffic > 1000000) anomalyScore += 0.2 // > 1MB/s
+  const primary = explanations.reduce((max, e) => (e.score > max.score ? e : max), explanations[0])
+  const overallScore = Math.min(1, Math.max(...explanations.map((e) => e.score)))
+
+  return {
+    score: overallScore,
+    explanation: { metrics: explanations, primaryFactor: primary.score > 0 ? primary.metric : null },
+  }
+}
+
+// Fleet correlation: a shared-cause event is worth flagging distinctly from
+// N independent single-device incidents. Window and device-count are
+// deliberately conservative — this should only fire for genuinely
+// coordinated activity, not "it's a hot day and three thermostats agree".
+const FLEET_CORRELATION_WINDOW_MINUTES = 10
+const FLEET_CORRELATION_MIN_DEVICES = 3
+
+async function checkFleetCorrelation(
+  supabase: SupabaseClient,
+  ownerId: string,
+  triggeringDeviceId: string,
+  triggeringDeviceName: string
+): Promise<void> {
+  const { data: ownerDevices } = await supabase
+    .from('devices')
+    .select('id, name')
+    .eq('owner_id', ownerId)
+
+  const deviceIds = (ownerDevices ?? []).map((d) => d.id)
+  if (deviceIds.length < FLEET_CORRELATION_MIN_DEVICES) return
+
+  const windowStart = new Date(Date.now() - FLEET_CORRELATION_WINDOW_MINUTES * 60 * 1000).toISOString()
+
+  const { data: recentAnomalies } = await supabase
+    .from('telemetry')
+    .select('device_id')
+    .in('device_id', deviceIds)
+    .eq('is_anomaly', true)
+    .gte('created_at', windowStart)
+
+  const affectedDeviceIds = new Set((recentAnomalies ?? []).map((r) => r.device_id))
+  affectedDeviceIds.add(triggeringDeviceId)
+
+  if (affectedDeviceIds.size < FLEET_CORRELATION_MIN_DEVICES) return
+
+  const deviceNameById = new Map((ownerDevices ?? []).map((d) => [d.id, d.name]))
+  deviceNameById.set(triggeringDeviceId, triggeringDeviceName)
+  const affected = Array.from(affectedDeviceIds).map((id) => ({ device_id: id, name: deviceNameById.get(id) ?? id }))
+
+  // Reuse an already-open fleet incident from within the same window
+  // instead of spawning a new one for every device that joins the pattern.
+  const { data: existing } = await supabase
+    .from('incidents')
+    .select('id, metadata')
+    .eq('metadata->>type', 'fleet_correlation')
+    .neq('status', 'resolved')
+    .gte('created_at', windowStart)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  const description = `${affected.length} devices reporting anomalies within ${FLEET_CORRELATION_WINDOW_MINUTES} minutes of each other: ${affected.map((d) => d.name).join(', ')}. This pattern is more consistent with a shared cause — a network event, a coordinated attack, or a bad firmware push — than ${affected.length} unrelated device failures.`
+
+  if (existing) {
+    const priorAffected = (existing.metadata as { affected_devices?: { device_id: string; name: string }[] })?.affected_devices ?? []
+    const merged = new Map(priorAffected.map((d) => [d.device_id, d]))
+    for (const d of affected) merged.set(d.device_id, d)
+
+    await supabase
+      .from('incidents')
+      .update({
+        description,
+        metadata: { type: 'fleet_correlation', affected_devices: Array.from(merged.values()), window_minutes: FLEET_CORRELATION_WINDOW_MINUTES },
+      })
+      .eq('id', existing.id)
+    return
   }
 
-  return Math.min(anomalyScore, 1.0)
+  const { data: incident, error } = await supabase
+    .from('incidents')
+    .insert({
+      title: `Coordinated anomaly across ${affected.length} devices`,
+      description,
+      device_id: null,
+      owner_id: ownerId,
+      alert_level: 'critical',
+      metadata: { type: 'fleet_correlation', affected_devices: affected, window_minutes: FLEET_CORRELATION_WINDOW_MINUTES },
+    })
+    .select()
+    .single()
+
+  if (error) {
+    console.error('Failed to create fleet correlation incident:', error)
+    return
+  }
+
+  await dispatchAlert(supabase, ownerId, {
+    id: incident.id,
+    title: incident.title,
+    description: incident.description,
+    alert_level: incident.alert_level,
+    device_name: `${affected.length} devices`,
+  })
+
+  await supabase.from('audit_log').insert({
+    action: 'incident.fleet_correlation_detected',
+    entity_type: 'incident',
+    entity_id: incident.id,
+    metadata: { affected_device_count: affected.length, device_ids: affected.map((d) => d.device_id) },
+  })
+}
+
+function describeAnomaly(explanation: AnomalyExplanation): string {
+  const primary = explanation.metrics.find((m) => m.metric === explanation.primaryFactor)
+  if (!primary) return 'Sensor readings outside normal parameters.'
+  if (primary.mode === 'baseline' && primary.mean !== undefined && primary.stddev !== undefined && primary.zScore !== undefined) {
+    return `${primary.metric} is unusual for this device: ${primary.value} vs a typical ${primary.mean.toFixed(1)} ± ${primary.stddev.toFixed(1)} (${primary.zScore.toFixed(1)}σ).`
+  }
+  return `${primary.metric} reading of ${primary.value} is outside the expected range (this device's baseline is still warming up).`
 }
