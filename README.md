@@ -33,7 +33,7 @@ Webhook delivery is implemented today. Email/SMS delivery is not yet connected t
 
 ```sh
 git clone <this-repo>
-cd Real-Time-Anomaly-Detection-in-IoT-Networks
+cd IoT-Custodian
 npm install
 cp .env.example .env   # fill in your Supabase project values
 npm run dev
