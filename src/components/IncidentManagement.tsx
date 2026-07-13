@@ -49,6 +49,13 @@ interface MetricExplanation {
   score: number;
 }
 
+interface MultivariateExplanation {
+  score: number;
+  trainedAt: string;
+  sampleCount: number;
+  topFeatures: { feature: string; value: number; contribution: number }[];
+}
+
 const IncidentManagement = () => {
   const { incidents, loading, updateIncident } = useIncidents();
   const { toast } = useToast();
@@ -411,6 +418,27 @@ const IncidentManagement = () => {
                                             {' · score '}{m.score.toFixed(2)}
                                           </span>
                                         </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                              {(() => {
+                                const mv = (selectedIncident.metadata as { anomaly_explanation?: { multivariate?: MultivariateExplanation } })
+                                  ?.anomaly_explanation?.multivariate;
+                                if (!mv) return null;
+                                return (
+                                  <div>
+                                    <label className="text-sm font-medium">Multivariate pattern</label>
+                                    <p className="text-xs text-muted-foreground mt-1">
+                                      No single metric below was individually out of range — this was flagged by a model trained on {mv.sampleCount} historical readings for this device type (trained {new Date(mv.trainedAt).toLocaleString()}), which caught an unusual combination across metrics.
+                                    </p>
+                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                      <Badge variant="secondary" className="text-[10px]">multivariate score {mv.score.toFixed(2)}</Badge>
+                                      {mv.topFeatures.map((f) => (
+                                        <Badge key={f.feature} variant="outline" className="text-[10px] font-mono">
+                                          {f.feature}: {f.value} ({Math.round(f.contribution * 100)}%)
+                                        </Badge>
                                       ))}
                                     </div>
                                   </div>

@@ -1,6 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { dispatchAlert } from '../_shared/alertRouting.ts'
+import { extractNumericMetrics } from '../_shared/metrics.ts'
+import { scoreIsolationForest, IsolationForestModel } from '../_shared/isolationForest.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -38,9 +40,17 @@ interface MetricExplanation {
   score: number
 }
 
+interface MultivariateExplanation {
+  score: number
+  trainedAt: string
+  sampleCount: number
+  topFeatures: { feature: string; value: number; contribution: number }[]
+}
+
 interface AnomalyExplanation {
   metrics: MetricExplanation[]
   primaryFactor: string | null
+  multivariate?: MultivariateExplanation
 }
 
 serve(async (req) => {
@@ -67,7 +77,7 @@ serve(async (req) => {
     // Verify device API key
     const { data: device, error: deviceError } = await supabase
       .from('devices')
-      .select('id, name, status, owner_id')
+      .select('id, name, status, owner_id, device_type')
       .eq('api_key', deviceApiKey)
       .single()
 
@@ -91,12 +101,22 @@ serve(async (req) => {
     const anomalyThreshold = Number(settingsRow?.settings?.anomalyThreshold ?? 0.7)
     const autoIncidentCreation = settingsRow?.settings?.autoIncidentCreation ?? true
 
-    // Per-device, per-metric baseline scoring (see scoreAndUpdateBaselines).
-    const { score: anomalyScore, explanation } = await scoreAndUpdateBaselines(
-      supabase,
-      device.id,
-      telemetryData.sensorData
-    )
+    // Two independent signals, scored in parallel: EWMA is per-metric
+    // ("is THIS reading unusual for THIS device"), the isolation forest is
+    // multivariate ("does the COMBINATION of readings match this device
+    // type's learned history"). Neither replaces the other.
+    const metrics = extractNumericMetrics(telemetryData.sensorData)
+    const [{ score: ewmaScore, explanation: ewmaExplanation }, mlResult] = await Promise.all([
+      scoreAndUpdateBaselines(supabase, device.id, metrics),
+      scoreWithMlModel(supabase, device.device_type, metrics),
+    ])
+
+    const anomalyScore = Math.max(ewmaScore, mlResult?.score ?? 0)
+    const explanation: AnomalyExplanation = {
+      ...ewmaExplanation,
+      primaryFactor: mlResult && mlResult.score > ewmaScore ? 'multivariate' : ewmaExplanation.primaryFactor,
+      multivariate: mlResult ?? undefined,
+    }
     const isAnomaly = anomalyScore > anomalyThreshold
 
     // Insert telemetry data
@@ -194,22 +214,6 @@ serve(async (req) => {
   }
 })
 
-// Pulls out every numeric-looking sensor reading, since sensor_data's shape
-// varies by device type (sensors report temperature/humidity, cameras
-// report storage_usage, network gear reports throughput, ...) — anything
-// that parses as a finite number is a candidate metric to baseline.
-function extractNumericMetrics(sensorData: Record<string, unknown>): Record<string, number> {
-  const metrics: Record<string, number> = {}
-  for (const [key, raw] of Object.entries(sensorData ?? {})) {
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      metrics[key] = raw
-    } else if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
-      metrics[key] = Number(raw)
-    }
-  }
-  return metrics
-}
-
 // Domain-knowledge fallback, used only while a metric's per-device baseline
 // is still warming up (fewer than WARMUP_SAMPLES readings seen). Once a
 // device has enough history, its own learned baseline takes over.
@@ -241,9 +245,8 @@ function staticThresholdScore(metric: string, value: number): number {
 async function scoreAndUpdateBaselines(
   supabase: SupabaseClient,
   deviceId: string,
-  sensorData: Record<string, unknown>
+  metrics: Record<string, number>
 ): Promise<{ score: number; explanation: AnomalyExplanation }> {
-  const metrics = extractNumericMetrics(sensorData)
   const metricNames = Object.keys(metrics)
   if (metricNames.length === 0) {
     return { score: 0, explanation: { metrics: [], primaryFactor: null } }
@@ -330,6 +333,49 @@ async function scoreAndUpdateBaselines(
   return {
     score: overallScore,
     explanation: { metrics: explanations, primaryFactor: primary.score > 0 ? primary.metric : null },
+  }
+}
+
+// Scores this reading against the device type's trained isolation forest,
+// if one exists yet (see ml-training). Missing model — not enough history
+// for this device type to have been trained, or ml-training just hasn't
+// run yet — is a normal, silent no-op: telemetry ingestion always falls
+// back to EWMA-only rather than ever blocking or failing on this.
+async function scoreWithMlModel(
+  supabase: SupabaseClient,
+  deviceType: string,
+  metrics: Record<string, number>
+): Promise<MultivariateExplanation | null> {
+  const { data: modelRow } = await supabase
+    .from('device_ml_models')
+    .select('feature_names, feature_medians, model, trained_at, sample_count, score_threshold')
+    .eq('device_type', deviceType)
+    .maybeSingle()
+
+  if (!modelRow) return null
+
+  const featureNames: string[] = modelRow.feature_names
+  const medians: Record<string, number> = modelRow.feature_medians
+  const vector = featureNames.map((f) => metrics[f] ?? medians[f] ?? 0)
+
+  const { score: rawScore, topFeatures } = scoreIsolationForest(modelRow.model as IsolationForestModel, vector)
+
+  // Rescale against this model's own training-data-calibrated threshold so
+  // the ML score lands on the same 0..1 "how anomalous, relative to this
+  // device type's own history" scale as the EWMA score, and the platform's
+  // single anomalyThreshold setting means the same thing for both signals.
+  const threshold = Number(modelRow.score_threshold ?? 0.6)
+  const normalized = threshold <= 0.5 ? (rawScore > 0.5 ? 1 : 0) : Math.max(0, Math.min(1, (rawScore - 0.5) / (threshold - 0.5)))
+
+  return {
+    score: Number(normalized.toFixed(3)),
+    trainedAt: modelRow.trained_at,
+    sampleCount: modelRow.sample_count,
+    topFeatures: topFeatures.map((f) => ({
+      feature: f.feature,
+      value: Number((metrics[f.feature] ?? medians[f.feature] ?? 0).toFixed(3)),
+      contribution: Number(f.contribution.toFixed(3)),
+    })),
   }
 }
 
@@ -436,6 +482,10 @@ async function checkFleetCorrelation(
 }
 
 function describeAnomaly(explanation: AnomalyExplanation): string {
+  if (explanation.primaryFactor === 'multivariate' && explanation.multivariate) {
+    const features = explanation.multivariate.topFeatures.map((f) => f.feature).join(', ')
+    return `Unusual combination of ${features || 'several metrics'} for this device type — no single metric is out of range on its own, but the pattern across them doesn't match this device type's learned history (multivariate score ${explanation.multivariate.score.toFixed(2)}).`
+  }
   const primary = explanation.metrics.find((m) => m.metric === explanation.primaryFactor)
   if (!primary) return 'Sensor readings outside normal parameters.'
   if (primary.mode === 'baseline' && primary.mean !== undefined && primary.stddev !== undefined && primary.zScore !== undefined) {

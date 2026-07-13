@@ -7,3 +7,9 @@ project_id = "qzhtseyxakizjvmmurid"
 # required) since those are only ever called by signed-in app users.
 [functions.telemetry-ingestion]
 verify_jwt = false
+
+# Invoked on a schedule by pg_cron, not by a signed-in user — there's no
+# user JWT for a cron trigger to carry. Auth instead is a shared secret
+# (kept in Supabase Vault) checked inside the function itself.
+[functions.ml-training]
+verify_jwt = false
