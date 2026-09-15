@@ -1,11 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+import { corsHeadersFor } from '../_shared/cors.ts'
 
 const REPORT_TYPES: Record<string, { name: string; description: string; format: 'pdf' | 'csv'; adminOnly?: boolean }> = {
   security_summary: {
@@ -139,6 +135,7 @@ class PdfWriter {
 }
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req)
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
@@ -358,31 +355,40 @@ serve(async (req) => {
         const { data: devices, error } = await supabase.from('devices').select('*')
         if (error) throw error
 
-        const rows: unknown[][] = []
-        for (const d of devices ?? []) {
-          const { count: events } = await supabase
-            .from('telemetry')
-            .select('*', { count: 'exact', head: true })
-            .eq('device_id', d.id)
-            .gte('created_at', periodStart.toISOString())
-          const { count: anomalies } = await supabase
-            .from('telemetry')
-            .select('*', { count: 'exact', head: true })
-            .eq('device_id', d.id)
-            .eq('is_anomaly', true)
-            .gte('created_at', periodStart.toISOString())
+        // One query for all devices' telemetry in the period instead of two
+        // per device — a fleet of a few hundred devices used to mean
+        // several hundred sequential round-trips here.
+        const deviceIds = (devices ?? []).map((d) => d.id)
+        const { data: telemetryRows, error: telErr } = deviceIds.length
+          ? await supabase
+              .from('telemetry')
+              .select('device_id, is_anomaly')
+              .in('device_id', deviceIds)
+              .gte('created_at', periodStart.toISOString())
+          : { data: [], error: null }
+        if (telErr) throw telErr
 
-          rows.push([
+        const statsByDevice = new Map<string, { events: number; anomalies: number }>()
+        for (const t of telemetryRows ?? []) {
+          const entry = statsByDevice.get(t.device_id) ?? { events: 0, anomalies: 0 }
+          entry.events++
+          if (t.is_anomaly) entry.anomalies++
+          statsByDevice.set(t.device_id, entry)
+        }
+
+        const rows = (devices ?? []).map((d) => {
+          const stats = statsByDevice.get(d.id) ?? { events: 0, anomalies: 0 }
+          return [
             d.name,
             d.device_type,
             d.status,
             d.location ?? '',
             d.last_heartbeat ?? 'never',
-            events ?? 0,
-            anomalies ?? 0,
-            events ? (((anomalies ?? 0) / events) * 100).toFixed(1) + '%' : '0.0%',
-          ])
-        }
+            stats.events,
+            stats.anomalies,
+            stats.events ? ((stats.anomalies / stats.events) * 100).toFixed(1) + '%' : '0.0%',
+          ]
+        })
 
         fileBytes = toCsv(
           ['Device Name', 'Type', 'Status', 'Location', 'Last Heartbeat', 'Telemetry Events', 'Anomalies', 'Anomaly Rate'],

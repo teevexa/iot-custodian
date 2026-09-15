@@ -58,7 +58,7 @@ export function useSystemSettings() {
   const isAdmin = profile?.role === 'admin'
   const queryClient = useQueryClient()
 
-  const { data, isLoading: loading } = useQuery({
+  const { data, isLoading: loading, error: queryError } = useQuery({
     queryKey: SETTINGS_QUERY_KEY,
     enabled: !!session && isAdmin,
     queryFn: async () => {
@@ -98,6 +98,9 @@ export function useSystemSettings() {
     updatedAt: data?.updatedAt ?? null,
     updatedBy: data?.updatedBy ?? null,
     loading,
+    // Surfaced so the UI can warn before letting an admin "Save" over real
+    // settings with defaults when the initial load actually failed.
+    error: queryError instanceof Error ? queryError.message : null,
     isAdmin,
     saving: saveMutation.isPending,
     saveSettings,

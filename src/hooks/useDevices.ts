@@ -11,7 +11,10 @@ export interface Device {
   vendor?: string
   product?: string
   location?: string
-  api_key: string
+  // The raw API key is only ever known to the server as a hash — it's
+  // shown to the caller once, at creation/rotation time (see createDevice
+  // / rotateApiKey below), and never stored or retrievable after that.
+  api_key_last_four: string
   status: 'online' | 'offline' | 'maintenance'
   owner_id: string
   last_heartbeat?: string
@@ -21,7 +24,6 @@ export interface Device {
   stats?: {
     telemetry_count_24h: number
     anomaly_count_24h: number
-    uptime: number
   }
 }
 
@@ -84,7 +86,19 @@ export function useDevices() {
         body: { path: '/devices', method: 'POST', data: deviceData }
       })
       if (error) throw new Error(error.message)
-      return data.device
+      // api_key is the raw, one-time key — the server never returns it again.
+      return { device: data.device as Device, apiKey: data.api_key as string }
+    },
+    onSuccess: invalidate,
+  })
+
+  const rotateKeyMutation = useMutation({
+    mutationFn: async (deviceId: string) => {
+      const { data, error } = await supabase.functions.invoke('device-management', {
+        body: { path: `/devices/${deviceId}/rotate-key`, method: 'POST' }
+      })
+      if (error) throw new Error(error.message)
+      return data.api_key as string
     },
     onSuccess: invalidate,
   })
@@ -120,6 +134,16 @@ export function useDevices() {
     }
   }
 
+  const rotateApiKey = async (deviceId: string) => {
+    if (!session) return { data: null, error: 'No session' }
+    try {
+      const apiKey = await rotateKeyMutation.mutateAsync(deviceId)
+      return { data: apiKey, error: null }
+    } catch (err) {
+      return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
+    }
+  }
+
   const updateDevice = async (deviceId: string, updates: Partial<Device>) => {
     if (!session) return { data: null, error: 'No session' }
     try {
@@ -148,5 +172,7 @@ export function useDevices() {
     createDevice,
     updateDevice,
     deleteDevice,
+    rotateApiKey,
+    creating: createMutation.isPending,
   }
 }

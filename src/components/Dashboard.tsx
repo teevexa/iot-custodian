@@ -1,15 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { Shield, AlertTriangle, Activity, Wifi, WifiOff, Database, Zap } from 'lucide-react';
+import { Shield, AlertTriangle, Activity, Wifi, WifiOff, Database, Zap, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useDevices } from '@/hooks/useDevices';
 import { useIncidents, getIncidentDeviceLabel } from '@/hooks/useIncidents';
 import { useAuth } from '@/hooks/useAuth';
+import { useToast } from '@/hooks/use-toast';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 
@@ -68,9 +70,11 @@ async function fetchTelemetryTimeline(): Promise<TimelineBucket[]> {
 
 const Dashboard = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
-  const { devices, loading: devicesLoading } = useDevices();
-  const { incidents, loading: incidentsLoading } = useIncidents();
+  const { devices, loading: devicesLoading, error: devicesError } = useDevices();
+  const { incidents, loading: incidentsLoading, error: incidentsError, updateIncident } = useIncidents();
   const { session } = useAuth();
+  const { toast } = useToast();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const { data: timeline = [], isLoading: timelineLoading } = useQuery({
@@ -104,7 +108,7 @@ const Dashboard = () => {
   ];
 
   const recentAlerts = incidents
-    .filter(incident => incident.alert_level === 'critical' || incident.alert_level === 'warning')
+    .filter(incident => incident.status !== 'resolved' && (incident.alert_level === 'critical' || incident.alert_level === 'warning'))
     .slice(0, 3)
     .map(incident => ({
       id: incident.id,
@@ -112,7 +116,8 @@ const Dashboard = () => {
       type: incident.alert_level === 'critical' ? 'Critical' : 'Warning',
       message: incident.title,
       time: new Date(incident.created_at).toLocaleString(),
-      severity: incident.alert_level === 'critical' ? 'critical' : 'medium'
+      severity: incident.alert_level === 'critical' ? 'critical' : 'medium',
+      status: incident.status,
     }));
 
   // Summed from each device's real 24h telemetry/anomaly counts (computed
@@ -136,6 +141,17 @@ const Dashboard = () => {
     }
   };
 
+  const handleInvestigate = async (incidentId: string) => {
+    const result = await updateIncident(incidentId, { status: 'investigating' });
+    if (result.error) {
+      toast({ title: 'Error', description: 'Failed to update incident status', variant: 'destructive' });
+    } else {
+      toast({ title: 'Success', description: 'Incident marked as investigating' });
+    }
+  };
+
+  const loadError = devicesError || incidentsError;
+
   return (
     <div className="min-h-screen bg-background p-6">
       {/* Header */}
@@ -154,12 +170,18 @@ const Dashboard = () => {
               <div className="w-3 h-3 rounded-full status-online animate-pulse-cyber"></div>
               <span className="text-sm text-muted-foreground">System Operational</span>
             </div>
-            <Button variant="outline" className="glow-border">
+            <Button variant="outline" className="glow-border" onClick={() => navigate('/alerts')}>
               <Shield className="w-4 h-4 mr-2" />
               Security Status
             </Button>
           </div>
         </div>
+        {loadError && (
+          <div className="mt-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            Couldn't load some dashboard data: {loadError}
+          </div>
+        )}
       </div>
 
       {/* Stats Cards */}
@@ -395,9 +417,11 @@ const Dashboard = () => {
                           <p className="text-sm text-muted-foreground">{alert.message}</p>
                           <p className="text-xs text-muted-foreground mt-1">{alert.time}</p>
                         </div>
-                        <Button size="sm" variant="outline">
-                          Investigate
-                        </Button>
+                        {alert.status === 'new' && (
+                          <Button size="sm" variant="outline" onClick={() => handleInvestigate(alert.id)}>
+                            Investigate
+                          </Button>
+                        )}
                       </div>
                     </div>
                   ))

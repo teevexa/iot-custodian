@@ -68,8 +68,10 @@ Deploy with the Supabase CLI: `supabase functions deploy <function-name>`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Proprietary and confidential. Copyright © 2026 Teevexa Ltd. All rights reserved.
+This code is not licensed for use, reproduction, or distribution outside Teevexa Ltd
+without prior written permission.
 
 ## Contact
 
-Benjamin Mweri Baya — b3njaminbaya@gmail.com
+Teevexa Ltd — Benjamin Mweri Baya (b3njaminbaya@gmail.com)

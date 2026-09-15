@@ -2,10 +2,27 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { extractNumericMetrics } from '../_shared/metrics.ts'
 import { fitIsolationForest, scoreIsolationForest } from '../_shared/isolationForest.ts'
+import { corsHeadersFor } from '../_shared/cors.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret',
+// Constant-time string comparison — a plain `!==` on the shared secret would
+// leak timing information proportional to how many leading characters
+// match, in principle allowing the secret to be guessed byte-by-byte.
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder()
+  const bufA = enc.encode(a)
+  const bufB = enc.encode(b)
+  // Compare against a fixed-length buffer so length differences don't
+  // themselves short-circuit the comparison time.
+  const len = Math.max(bufA.length, bufB.length, 1)
+  const paddedA = new Uint8Array(len)
+  const paddedB = new Uint8Array(len)
+  paddedA.set(bufA)
+  paddedB.set(bufB)
+  let diff = bufA.length ^ bufB.length
+  for (let i = 0; i < len; i++) {
+    diff |= paddedA[i] ^ paddedB[i]
+  }
+  return diff === 0
 }
 
 // Below this many recent readings for a device type, a trained model would
@@ -20,6 +37,7 @@ const MAX_TRAINING_SAMPLES = 5000
 const MIN_FEATURE_COVERAGE = 0.5
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req, 'x-cron-secret')
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
   try {
@@ -35,7 +53,7 @@ serve(async (req) => {
     const providedSecret = req.headers.get('x-cron-secret')
     const { data: expectedSecret } = await supabase.rpc('get_ml_training_cron_secret')
 
-    if (!expectedSecret || providedSecret !== expectedSecret) {
+    if (!expectedSecret || !providedSecret || !timingSafeEqual(providedSecret, expectedSecret)) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

@@ -1,17 +1,15 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { sendToChannel, AlertChannel } from '../_shared/alertRouting.ts'
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+import { corsHeadersFor } from '../_shared/cors.ts'
+import { checkRateLimit, rateLimitResponse } from '../_shared/rateLimit.ts'
 
 const VALID_TYPES = ['slack', 'pagerduty', 'opsgenie']
 const VALID_SEVERITIES = ['info', 'warning', 'critical']
 const CONFIG_KEY: Record<string, string> = { slack: 'webhook_url', pagerduty: 'routing_key', opsgenie: 'api_key' }
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req)
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
@@ -87,6 +85,16 @@ serve(async (req) => {
       if (!name || !config[configKey]) {
         return new Response(
           JSON.stringify({ error: `name and ${configKey} are required` }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+      // Slack webhooks always live at this exact domain — this closes off
+      // using the "Slack channel" config as a generic SSRF-capable webhook
+      // (the server would otherwise POST an attacker-influenced payload to
+      // whatever URL was stored here on every future incident).
+      if (channel_type === 'slack' && !/^https:\/\/hooks\.slack\.com\//.test(config[configKey])) {
+        return new Response(
+          JSON.stringify({ error: 'Slack webhook URL must start with https://hooks.slack.com/' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
@@ -171,6 +179,9 @@ serve(async (req) => {
 
     // Sends a real, synthetic test incident through the channel right now.
     if (method === 'POST' && path === '/test') {
+      const withinRateLimit = await checkRateLimit(supabase, `alert-test:${user.id}`, 10, 60)
+      if (!withinRateLimit) return rateLimitResponse(corsHeaders)
+
       const channelId = data?.channel_id
       const { data: channel, error } = await supabase
         .from('alert_channels')

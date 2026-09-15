@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import Dashboard from '@/components/Dashboard';
 import Navigation from '@/components/Navigation';
 import DeviceManagement from '@/components/DeviceManagement';
@@ -11,44 +12,36 @@ import SystemSettings from '@/components/SystemSettings';
 import DemoDataSetup from '@/components/DemoDataSetup';
 import { useAuth } from '@/hooks/useAuth';
 
+const VIEW_IDS = ['dashboard', 'devices', 'alerts', 'incidents', 'analytics', 'users', 'reports', 'settings'] as const;
+
 const Index = () => {
-  const [activeView, setActiveView] = useState('dashboard');
   const { profile } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
 
   const isAdmin = profile?.role === 'admin';
-
-  const renderActiveView = () => {
-    switch (activeView) {
-      case 'dashboard':
-        return <Dashboard />;
-      case 'devices':
-        return <DeviceManagement />;
-      case 'alerts':
-        return <SecurityAlerts />;
-      case 'incidents':
-        return <IncidentManagement />;
-      case 'analytics':
-        return <Analytics />;
-      case 'users':
-        // Admin-only surface — Navigation already hides this, but don't
-        // trust client state alone to keep a non-admin out of it.
-        return isAdmin ? <UserManagement /> : <Dashboard />;
-      case 'reports':
-        return <ReportsLogs />;
-      case 'settings':
-        return isAdmin ? <SystemSettings /> : <Dashboard />;
-      default:
-        return <Dashboard />;
-    }
-  };
+  const activeView = VIEW_IDS.find((id) => location.pathname.startsWith(`/${id}`)) ?? 'dashboard';
 
   return (
     <div className="flex h-screen bg-background">
-      <Navigation activeView={activeView} onViewChange={setActiveView} />
+      <Navigation activeView={activeView} onViewChange={(view) => navigate(`/${view}`)} />
       <main className="flex-1 overflow-auto">
         <div className="p-6">
           <DemoDataSetup />
-          {renderActiveView()}
+          <Routes>
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/devices" element={<DeviceManagement />} />
+            <Route path="/alerts" element={<SecurityAlerts />} />
+            <Route path="/incidents" element={<IncidentManagement />} />
+            <Route path="/analytics" element={<Analytics />} />
+            {/* Admin-only surfaces — Navigation already hides these, but
+                don't trust client state alone to keep a non-admin out. */}
+            <Route path="/users" element={isAdmin ? <UserManagement /> : <Navigate to="/dashboard" replace />} />
+            <Route path="/reports" element={<ReportsLogs />} />
+            <Route path="/settings" element={isAdmin ? <SystemSettings /> : <Navigate to="/dashboard" replace />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
         </div>
       </main>
     </div>

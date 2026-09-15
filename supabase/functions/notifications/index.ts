@@ -1,10 +1,8 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+import { corsHeadersFor } from '../_shared/cors.ts'
+import { checkRateLimit, rateLimitResponse } from '../_shared/rateLimit.ts'
+import { isSafeWebhookUrl } from '../_shared/urlSafety.ts'
 
 interface EmailNotification {
   to: string;
@@ -14,6 +12,7 @@ interface EmailNotification {
 }
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req)
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
@@ -60,9 +59,31 @@ serve(async (req) => {
       )
     }
 
+    // /send-email and /send-webhook both accept an arbitrary target
+    // (an email address to look up, or a URL to POST to) — restricted to
+    // admins so this can't be used by any signed-up account to enumerate
+    // registered emails, spam another user's notification feed, or probe
+    // internal network endpoints via the server's own outbound requests.
+    if (path === '/send-email' || path === '/send-webhook') {
+      const { data: callerProfile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('user_id', user.id)
+        .single()
+      if (callerProfile?.role !== 'admin') {
+        return new Response(
+          JSON.stringify({ error: 'Admin access required' }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+    }
+
     // Send email notification
     if (method === 'POST' && path === '/send-email') {
       const { to, subject, message, incident_id }: EmailNotification = data
+
+      const withinRateLimit = await checkRateLimit(supabase, `send-email:${user.id}`, 20, 60)
+      if (!withinRateLimit) return rateLimitResponse(corsHeaders)
 
       // In a real implementation, you would integrate with an email service like:
       // - SendGrid
@@ -88,7 +109,13 @@ serve(async (req) => {
         )
       }
 
-      const { data: notification, error: notificationError } = await supabase
+      // Service-role insert: the target user isn't the caller, and
+      // notifications RLS only allows inserting for yourself directly.
+      const adminClient = createClient(
+        Deno.env.get('SUPABASE_URL') ?? '',
+        Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+      )
+      const { data: notification, error: notificationError } = await adminClient
         .from('notifications')
         .insert({
           user_id: profile.user_id,
@@ -120,6 +147,17 @@ serve(async (req) => {
     if (method === 'POST' && path === '/send-webhook') {
       const { webhook_url, payload } = data
 
+      const withinRateLimit = await checkRateLimit(supabase, `send-webhook:${user.id}`, 20, 60)
+      if (!withinRateLimit) return rateLimitResponse(corsHeaders)
+
+      const safety = isSafeWebhookUrl(webhook_url ?? '')
+      if (!safety.safe) {
+        return new Response(
+          JSON.stringify({ success: false, error: safety.reason ?? 'That webhook URL is not allowed' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
       try {
         const response = await fetch(webhook_url, {
           method: 'POST',
@@ -127,11 +165,16 @@ serve(async (req) => {
             'Content-Type': 'application/json',
             'User-Agent': 'IoT-Custodian-Platform/1.0'
           },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000),
+          redirect: 'manual', // don't blindly follow redirects into a disallowed host
         })
 
-        if (!response.ok) {
+        if (!response.ok && response.type !== 'opaqueredirect') {
           throw new Error(`Webhook failed with status: ${response.status}`)
+        }
+        if (response.type === 'opaqueredirect') {
+          throw new Error('Webhook responded with a redirect, which is not followed for safety')
         }
 
         return new Response(

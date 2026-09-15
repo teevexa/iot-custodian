@@ -3,11 +3,14 @@ import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-
 import { dispatchAlert } from '../_shared/alertRouting.ts'
 import { extractNumericMetrics } from '../_shared/metrics.ts'
 import { scoreIsolationForest, IsolationForestModel } from '../_shared/isolationForest.ts'
+import { corsHeadersFor } from '../_shared/cors.ts'
+import { checkRateLimit, rateLimitResponse } from '../_shared/rateLimit.ts'
+import { hashApiKey } from '../_shared/deviceApiKey.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-device-api-key',
-}
+// Generous relative to any legitimate reporting cadence (even a device
+// heartbeating every few seconds stays well under this), but low enough to
+// blunt a leaked-key flood.
+const TELEMETRY_RATE_LIMIT_PER_MINUTE = 120
 
 interface TelemetryData {
   deviceId: string;
@@ -54,6 +57,7 @@ interface AnomalyExplanation {
 }
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req, 'x-device-api-key')
   // Handle CORS preflight requests
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -74,11 +78,12 @@ serve(async (req) => {
       )
     }
 
-    // Verify device API key
+    // Verify device API key — compared as a hash, never in plaintext.
+    const apiKeyHash = await hashApiKey(deviceApiKey)
     const { data: device, error: deviceError } = await supabase
       .from('devices')
       .select('id, name, status, owner_id, device_type')
-      .eq('api_key', deviceApiKey)
+      .eq('api_key_hash', apiKeyHash)
       .single()
 
     if (deviceError || !device) {
@@ -86,6 +91,11 @@ serve(async (req) => {
         JSON.stringify({ error: 'Invalid device API key' }),
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
+    }
+
+    const withinRateLimit = await checkRateLimit(supabase, `telemetry:${device.id}`, TELEMETRY_RATE_LIMIT_PER_MINUTE, 60)
+    if (!withinRateLimit) {
+      return rateLimitResponse(corsHeaders)
     }
 
     // Parse telemetry data
@@ -420,10 +430,13 @@ async function checkFleetCorrelation(
 
   // Reuse an already-open fleet incident from within the same window
   // instead of spawning a new one for every device that joins the pattern.
+  // Scoped to this owner — otherwise two different owners' devices tripping
+  // fleet correlation in the same window could merge into one incident.
   const { data: existing } = await supabase
     .from('incidents')
     .select('id, metadata')
     .eq('metadata->>type', 'fleet_correlation')
+    .eq('owner_id', ownerId)
     .neq('status', 'resolved')
     .gte('created_at', windowStart)
     .order('created_at', { ascending: false })
@@ -435,6 +448,7 @@ async function checkFleetCorrelation(
   if (existing) {
     const priorAffected = (existing.metadata as { affected_devices?: { device_id: string; name: string }[] })?.affected_devices ?? []
     const merged = new Map(priorAffected.map((d) => [d.device_id, d]))
+    const newlyAffected = affected.filter((d) => !merged.has(d.device_id))
     for (const d of affected) merged.set(d.device_id, d)
 
     await supabase
@@ -444,6 +458,25 @@ async function checkFleetCorrelation(
         metadata: { type: 'fleet_correlation', affected_devices: Array.from(merged.values()), window_minutes: FLEET_CORRELATION_WINDOW_MINUTES },
       })
       .eq('id', existing.id)
+
+    // Only re-notify/re-audit when a new device actually joined the
+    // pattern — not on every reading from devices already counted.
+    if (newlyAffected.length > 0) {
+      await dispatchAlert(supabase, ownerId, {
+        id: existing.id,
+        title: `Coordinated anomaly across ${merged.size} devices`,
+        description,
+        alert_level: 'critical',
+        device_name: `${merged.size} devices`,
+      })
+
+      await supabase.from('audit_log').insert({
+        action: 'incident.fleet_correlation_updated',
+        entity_type: 'incident',
+        entity_id: existing.id,
+        metadata: { newly_affected: newlyAffected.map((d) => d.device_id), total_affected: merged.size },
+      })
+    }
     return
   }
 

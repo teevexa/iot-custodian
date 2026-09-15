@@ -1,12 +1,17 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { corsHeadersFor } from '../_shared/cors.ts'
+import { generateApiKey, hashApiKey, lastFour } from '../_shared/deviceApiKey.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+const VALID_STATUSES = ['online', 'offline', 'maintenance']
+// Fields a caller may change via PUT /devices/:id. Everything else
+// (id, owner_id, api_key_hash, api_key_last_four, created_at, updated_at,
+// last_heartbeat) is server-controlled only — passing the raw request body
+// straight to .update() previously let a caller overwrite any column.
+const UPDATABLE_FIELDS = ['name', 'device_type', 'firmware_version', 'location', 'metadata', 'vendor', 'product', 'status'] as const
 
 serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req)
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
@@ -62,11 +67,12 @@ serve(async (req) => {
       })
 
     // List devices owned by the caller (RLS scopes this to owner_id = auth.uid()),
-    // enriched with 24h telemetry/anomaly counts.
+    // enriched with 24h telemetry/anomaly counts. Never returns the API key —
+    // only its last 4 characters, for display/identification.
     if (method === 'GET' && path === '/devices') {
       const { data: devices, error } = await supabase
         .from('devices')
-        .select('*')
+        .select('id, name, device_type, firmware_version, vendor, product, location, api_key_last_four, status, owner_id, last_heartbeat, metadata, created_at, updated_at')
         .order('created_at', { ascending: false })
 
       if (error) throw error
@@ -93,9 +99,6 @@ serve(async (req) => {
             stats: {
               telemetry_count_24h: telemetryCount || 0,
               anomaly_count_24h: anomalyCount || 0,
-              uptime: device.last_heartbeat
-                ? Math.max(0, 100 - Math.floor((Date.now() - new Date(device.last_heartbeat).getTime()) / (1000 * 60)))
-                : 0
             }
           }
         })
@@ -108,7 +111,9 @@ serve(async (req) => {
     }
 
     // Create a new device, owned by the caller. owner_id always comes from the
-    // verified session — never from the request body.
+    // verified session — never from the request body. The generated API key
+    // is only ever returned here, in plaintext, once — the server only keeps
+    // a hash of it from this point on.
     if (method === 'POST' && path === '/devices') {
       if (!data?.name || !data?.device_type) {
         return new Response(
@@ -116,6 +121,9 @@ serve(async (req) => {
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
       }
+
+      const rawApiKey = generateApiKey()
+      const apiKeyHash = await hashApiKey(rawApiKey)
 
       const { data: device, error } = await supabase
         .from('devices')
@@ -126,8 +134,10 @@ serve(async (req) => {
           location: data.location,
           metadata: data.metadata || {},
           owner_id: user.id,
+          api_key_hash: apiKeyHash,
+          api_key_last_four: lastFour(rawApiKey),
         })
-        .select()
+        .select('id, name, device_type, firmware_version, vendor, product, location, api_key_last_four, status, owner_id, last_heartbeat, metadata, created_at, updated_at')
         .single()
 
       if (error) throw error
@@ -135,23 +145,24 @@ serve(async (req) => {
       await logAudit('device.created', device.id, { name: device.name, device_type: device.device_type })
 
       return new Response(
-        JSON.stringify({ device }),
+        JSON.stringify({ device, api_key: rawApiKey }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
 
-    // Update a device. RLS restricts this to devices owned by the caller;
-    // the explicit owner_id filter below gives a clean 404 instead of a
-    // silent no-op when someone tries to touch a device they don't own.
-    if (method === 'PUT' && path.startsWith('/devices/')) {
+    // Rotate a device's API key. Invalidates the old key immediately;
+    // the new raw key is returned once, same as on creation.
+    if (method === 'POST' && path.match(/^\/devices\/[^/]+\/rotate-key$/)) {
       const deviceId = path.split('/')[2]
+      const rawApiKey = generateApiKey()
+      const apiKeyHash = await hashApiKey(rawApiKey)
 
       const { data: device, error } = await supabase
         .from('devices')
-        .update(data)
+        .update({ api_key_hash: apiKeyHash, api_key_last_four: lastFour(rawApiKey) })
         .eq('id', deviceId)
         .eq('owner_id', user.id)
-        .select()
+        .select('id')
         .maybeSingle()
 
       if (error) throw error
@@ -162,7 +173,56 @@ serve(async (req) => {
         )
       }
 
-      await logAudit('device.updated', device.id, { changes: data })
+      await logAudit('device.api_key_rotated', deviceId)
+
+      return new Response(
+        JSON.stringify({ api_key: rawApiKey }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Update a device. RLS restricts this to devices owned by the caller;
+    // the explicit owner_id filter below gives a clean 404 instead of a
+    // silent no-op when someone tries to touch a device they don't own.
+    // Only an explicit allowlist of fields can be changed via this path.
+    if (method === 'PUT' && path.startsWith('/devices/')) {
+      const deviceId = path.split('/')[2]
+
+      if (data?.status !== undefined && !VALID_STATUSES.includes(data.status)) {
+        return new Response(
+          JSON.stringify({ error: `status must be one of ${VALID_STATUSES.join(', ')}` }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const updates: Record<string, unknown> = {}
+      for (const field of UPDATABLE_FIELDS) {
+        if (data?.[field] !== undefined) updates[field] = data[field]
+      }
+      if (Object.keys(updates).length === 0) {
+        return new Response(
+          JSON.stringify({ error: 'No updatable fields provided' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const { data: device, error } = await supabase
+        .from('devices')
+        .update(updates)
+        .eq('id', deviceId)
+        .eq('owner_id', user.id)
+        .select('id, name, device_type, firmware_version, vendor, product, location, api_key_last_four, status, owner_id, last_heartbeat, metadata, created_at, updated_at')
+        .maybeSingle()
+
+      if (error) throw error
+      if (!device) {
+        return new Response(
+          JSON.stringify({ error: 'Device not found' }),
+          { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      await logAudit('device.updated', device.id, { changes: updates })
 
       return new Response(
         JSON.stringify({ device }),
@@ -192,6 +252,24 @@ serve(async (req) => {
 
       return new Response(
         JSON.stringify({ success: true }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // Recent telemetry for a device — backs the "View Logs" action.
+    if (method === 'GET' && path.match(/^\/devices\/[^/]+\/telemetry$/)) {
+      const deviceId = path.split('/')[2]
+      const { data: telemetry, error } = await supabase
+        .from('telemetry')
+        .select('id, created_at, sensor_data, anomaly_score, is_anomaly')
+        .eq('device_id', deviceId)
+        .order('created_at', { ascending: false })
+        .limit(50)
+
+      if (error) throw error
+
+      return new Response(
+        JSON.stringify({ telemetry }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }

@@ -66,6 +66,7 @@ const ReportsLogs = () => {
   const [isGenerateOpen, setIsGenerateOpen] = useState(false);
   const [selectedReportType, setSelectedReportType] = useState<string>('');
   const [selectedPeriod, setSelectedPeriod] = useState('30');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const emailByUserId = new Map(users.map((u) => [u.user_id, u.email]));
 
@@ -94,7 +95,9 @@ const ReportsLogs = () => {
   };
 
   const handleDownload = async (reportId: string) => {
+    setDownloadingId(reportId);
     const { error } = await downloadReport(reportId);
+    setDownloadingId(null);
     if (error) {
       toast({ title: 'Failed to download report', description: error, variant: 'destructive' });
     }
@@ -361,9 +364,9 @@ const ReportsLogs = () => {
                         <span>{formatSize(report.size_bytes)}</span>
                       </div>
                     </div>
-                    <Button size="sm" className="bg-gradient-primary mt-4" onClick={() => handleDownload(report.id)}>
+                    <Button size="sm" className="bg-gradient-primary mt-4" onClick={() => handleDownload(report.id)} disabled={downloadingId === report.id}>
                       <Download className="w-3 h-3 mr-1" />
-                      Download
+                      {downloadingId === report.id ? 'Preparing...' : 'Download'}
                     </Button>
                   </CardContent>
                 </Card>

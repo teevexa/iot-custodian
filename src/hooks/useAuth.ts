@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { User, Session, AuthError } from '@supabase/supabase-js'
 import { supabase } from '@/integrations/supabase/client'
 
@@ -8,7 +8,6 @@ export interface Profile {
   email: string
   full_name?: string
   role: 'admin' | 'device_owner' | 'security_analyst'
-  api_key: string
   created_at: string
   updated_at: string
 }
@@ -57,7 +56,7 @@ export function useAuth() {
 
     // Get initial session
     supabase.auth.getSession().then(({ data: { session }, error }) => {
-      console.log('Initial session check:', { session, error })
+      if (error) console.error('Initial session check failed:', error)
       setSession(session)
       setUser(session?.user ?? null)
       if (session?.user) {
@@ -117,26 +116,48 @@ export function useAuth() {
     }
   }
 
+  // Guards against a second signIn/signUp submission firing while an
+  // earlier one is still outstanding past its own UI-visible timeout — the
+  // underlying request isn't cancelled when withTimeout's race resolves
+  // first, so without this a user re-submitting after seeing "taking
+  // longer than expected" could end up with two concurrent auth requests.
+  // A ref (not state) because it must persist across renders without
+  // itself triggering one.
+  const authInFlight = useRef(false)
+
   const signIn = async (email: string, password: string) => {
+    if (authInFlight.current) {
+      return { data: { user: null, session: null }, error: { message: 'A sign-in attempt is already in progress.' } as AuthError }
+    }
+    authInFlight.current = true
     setLoading(true)
     const result = await withTimeout(supabase.auth.signInWithPassword({ email, password }), 15000)
+    if (result !== TIMED_OUT) authInFlight.current = false
     setLoading(false)
     if (result === TIMED_OUT) {
-      return { data: { user: null, session: null }, error: { message: 'Sign in timed out. Please try again.' } as AuthError }
+      // The real request keeps running in the background — if it succeeds,
+      // onAuthStateChange (above) still fires and signs the user in
+      // normally. This just stops the UI from waiting on it forever.
+      return { data: { user: null, session: null }, error: { message: 'This is taking longer than expected. You can wait a moment or try again.' } as AuthError }
     }
     return result
   }
 
   const signUp = async (email: string, password: string, fullName?: string) => {
+    if (authInFlight.current) {
+      return { data: { user: null, session: null }, error: { message: 'A sign-up attempt is already in progress.' } as AuthError }
+    }
+    authInFlight.current = true
     setLoading(true)
 
     const result = await withTimeout(
       supabase.auth.signUp({ email, password, options: { data: { full_name: fullName } } }),
       15000
     )
+    if (result !== TIMED_OUT) authInFlight.current = false
     setLoading(false)
     if (result === TIMED_OUT) {
-      return { data: { user: null, session: null }, error: { message: 'Sign up timed out. Please try again.' } as AuthError }
+      return { data: { user: null, session: null }, error: { message: 'This is taking longer than expected. You can wait a moment or try again.' } as AuthError }
     }
 
     if (result.data.user && !result.error) {

@@ -49,14 +49,15 @@ import {
   Clock,
   Mail,
   Key,
-  Trash2
+  Trash2,
+  AlertCircle
 } from 'lucide-react';
 import { useUsers, ManagedUser } from '@/hooks/useUsers';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
 
 const UserManagement = () => {
-  const { users, loading, inviteUser, updateUserRole, deleteUser } = useUsers();
+  const { users, loading, error, inviteUser, updateUserRole, deleteUser } = useUsers();
   const { user: currentUser, resetPassword } = useAuth();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
@@ -222,6 +223,13 @@ const UserManagement = () => {
         </Dialog>
       </div>
 
+      {error && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          Couldn't load users: {error}
+        </div>
+      )}
+
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <Card className="glass shadow-card">
@@ -364,6 +372,7 @@ const UserManagement = () => {
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label={`View details for ${user.full_name || user.email}`}
                           onClick={() => setSelectedUser(user)}
                         >
                           <MoreHorizontal className="w-4 h-4" />

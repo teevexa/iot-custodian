@@ -95,10 +95,31 @@ export function useIncidents() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: INCIDENTS_QUERY_KEY }),
   })
 
+  const createMutation = useMutation({
+    mutationFn: async (input: { title: string; description?: string; device_id?: string; alert_level?: Incident['alert_level'] }) => {
+      const { data, error } = await supabase.functions.invoke('incident-management', {
+        body: { path: '/incidents', method: 'POST', data: input }
+      })
+      if (error) throw new Error(error.message)
+      return data.incident
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: INCIDENTS_QUERY_KEY }),
+  })
+
   const updateIncident = async (incidentId: string, updates: Partial<Incident>) => {
     if (!session) return { data: null, error: 'No session' }
     try {
       const data = await updateMutation.mutateAsync({ incidentId, updates })
+      return { data, error: null }
+    } catch (err) {
+      return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
+    }
+  }
+
+  const createIncident = async (input: { title: string; description?: string; device_id?: string; alert_level?: Incident['alert_level'] }) => {
+    if (!session) return { data: null, error: 'No session' }
+    try {
+      const data = await createMutation.mutateAsync(input)
       return { data, error: null }
     } catch (err) {
       return { data: null, error: err instanceof Error ? err.message : 'Unknown error' }
@@ -111,5 +132,7 @@ export function useIncidents() {
     error: queryError instanceof Error ? queryError.message : null,
     fetchIncidents: refetch,
     updateIncident,
+    createIncident,
+    creating: createMutation.isPending,
   }
 }

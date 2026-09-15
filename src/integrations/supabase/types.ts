@@ -189,7 +189,8 @@ export type Database = {
       }
       devices: {
         Row: {
-          api_key: string
+          api_key_hash: string
+          api_key_last_four: string
           created_at: string
           device_type: string
           firmware_version: string | null
@@ -205,7 +206,8 @@ export type Database = {
           vendor: string | null
         }
         Insert: {
-          api_key?: string
+          api_key_hash: string
+          api_key_last_four: string
           created_at?: string
           device_type: string
           firmware_version?: string | null
@@ -221,7 +223,8 @@ export type Database = {
           vendor?: string | null
         }
         Update: {
-          api_key?: string
+          api_key_hash?: string
+          api_key_last_four?: string
           created_at?: string
           device_type?: string
           firmware_version?: string | null
@@ -362,7 +365,6 @@ export type Database = {
       }
       profiles: {
         Row: {
-          api_key: string
           created_at: string
           email: string
           full_name: string | null
@@ -372,7 +374,6 @@ export type Database = {
           user_id: string
         }
         Insert: {
-          api_key?: string
           created_at?: string
           email: string
           full_name?: string | null
@@ -382,7 +383,6 @@ export type Database = {
           user_id: string
         }
         Update: {
-          api_key?: string
           created_at?: string
           email?: string
           full_name?: string | null
@@ -392,6 +392,45 @@ export type Database = {
           user_id?: string
         }
         Relationships: []
+      }
+      incident_comments: {
+        Row: {
+          author_user_id: string
+          body: string
+          created_at: string
+          id: string
+          incident_id: string
+        }
+        Insert: {
+          author_user_id: string
+          body: string
+          created_at?: string
+          id?: string
+          incident_id: string
+        }
+        Update: {
+          author_user_id?: string
+          body?: string
+          created_at?: string
+          id?: string
+          incident_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "incident_comments_author_user_id_fkey"
+            columns: ["author_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["user_id"]
+          },
+          {
+            foreignKeyName: "incident_comments_incident_id_fkey"
+            columns: ["incident_id"]
+            isOneToOne: false
+            referencedRelation: "incidents"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       reports: {
         Row: {

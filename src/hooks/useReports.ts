@@ -78,7 +78,12 @@ export function useReports() {
         body: { path: `/reports/${reportId}/download` }
       })
       if (error) throw new Error(error.message)
-      window.open(data.url, '_blank')
+      // window.open returns null (or a closed window) when the browser's
+      // popup blocker steps in — that used to fail completely silently.
+      const opened = window.open(data.url, '_blank')
+      if (!opened || opened.closed) {
+        return { error: "Your browser blocked the download popup. Allow popups for this site and try again, or copy this link: " + data.url }
+      }
       return { error: null }
     } catch (err) {
       return { error: err instanceof Error ? err.message : 'Unknown error' }

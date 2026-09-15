@@ -30,8 +30,10 @@ import {
   Trash2,
   CheckCircle2,
   XCircle,
-  Radio
+  Radio,
+  AlertCircle,
 } from 'lucide-react';
+import { z } from 'zod';
 import { useToast } from '@/hooks/use-toast';
 import { useSystemSettings, SystemSettingsData, DEFAULT_SETTINGS } from '@/hooks/useSystemSettings';
 import { useUsers } from '@/hooks/useUsers';
@@ -55,9 +57,37 @@ const CHANNEL_FIELD: Record<ChannelType, { key: string; label: string; placehold
 
 const CHANNEL_LABEL: Record<ChannelType, string> = { slack: 'Slack', pagerduty: 'PagerDuty', opsgenie: 'Opsgenie' };
 
+// Validates an imported config file before it's allowed to overwrite the
+// in-progress draft — a malformed or wrong-typed file (e.g. a string where
+// a number field is expected) used to be accepted as-is and would silently
+// feed bad types into the number/select inputs below.
+const settingsSchema = z.object({
+  systemName: z.string(),
+  description: z.string(),
+  timezone: z.string(),
+  language: z.string(),
+  sessionTimeout: z.number(),
+  passwordPolicy: z.string(),
+  twoFactorAuth: z.boolean(),
+  sslEnforced: z.boolean(),
+  auditLogging: z.boolean(),
+  emailNotifications: z.boolean(),
+  smsNotifications: z.boolean(),
+  webhookNotifications: z.boolean(),
+  alertThreshold: z.string(),
+  dataRetention: z.number(),
+  anomalyThreshold: z.number(),
+  autoIncidentCreation: z.boolean(),
+  deviceHeartbeat: z.number(),
+  apiRateLimit: z.number(),
+  webhookUrl: z.string(),
+  smtpServer: z.string(),
+  smtpPort: z.number(),
+}).partial();
+
 const SystemSettings = () => {
   const { toast } = useToast();
-  const { settings: savedSettings, updatedAt, updatedBy, loading, isAdmin, saving, saveSettings } = useSystemSettings();
+  const { settings: savedSettings, updatedAt, updatedBy, loading, error: loadError, isAdmin, saving, saveSettings } = useSystemSettings();
   const { users } = useUsers();
   const { channels, creating, testing, createChannel, toggleChannel, deleteChannel, testChannel } = useAlertChannels();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -130,12 +160,21 @@ const SystemSettings = () => {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(reader.result as string);
+        const result = settingsSchema.safeParse(parsed);
+        if (!result.success) {
+          toast({
+            title: 'Import failed',
+            description: `That file doesn't match the expected settings shape (${result.error.issues[0]?.path.join('.')}: ${result.error.issues[0]?.message}).`,
+            variant: 'destructive',
+          });
+          return;
+        }
         isDirty.current = true;
         hasSeeded.current = true;
-        setSettings({ ...DEFAULT_SETTINGS, ...parsed });
+        setSettings({ ...DEFAULT_SETTINGS, ...result.data });
         toast({ title: 'Configuration imported', description: 'Review the changes and click Save to apply them.' });
       } catch {
-        toast({ title: 'Import failed', description: 'That file is not valid settings JSON.', variant: 'destructive' });
+        toast({ title: 'Import failed', description: 'That file is not valid JSON.', variant: 'destructive' });
       }
     };
     reader.readAsText(file);
@@ -256,6 +295,13 @@ const SystemSettings = () => {
           </div>
         </CardContent>
       </Card>
+
+      {loadError && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          Couldn't load the current saved settings ({loadError}) — the form below is showing defaults. Saving now would overwrite the real settings with these defaults.
+        </div>
+      )}
 
       <Tabs defaultValue="general" className="space-y-6">
         <TabsList className="glass">
@@ -416,8 +462,9 @@ const SystemSettings = () => {
                     <p className="text-sm text-muted-foreground">Send critical alerts via SMS (not yet implemented — no SMS provider is connected)</p>
                   </div>
                   <Switch
-                    checked={settings.smsNotifications}
-                    onCheckedChange={(checked) => editField('smsNotifications', checked)}
+                    checked={false}
+                    disabled
+                    title="Not available yet — no SMS provider is connected"
                   />
                 </div>
 
@@ -698,7 +745,7 @@ const SystemSettings = () => {
           <RefreshCw className="w-4 h-4 mr-2" />
           Load Defaults
         </Button>
-        <Button onClick={handleSaveSettings} className="bg-gradient-primary" disabled={saving || loading}>
+        <Button onClick={handleSaveSettings} className="bg-gradient-primary" disabled={saving || loading || !!loadError} title={loadError ? "Can't save until the current settings load successfully" : undefined}>
           <Save className="w-4 h-4 mr-2" />
           {saving ? 'Saving...' : 'Save Settings'}
         </Button>

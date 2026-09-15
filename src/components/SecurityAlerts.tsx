@@ -1,35 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useIncidents, Incident, getIncidentDeviceLabel } from '@/hooks/useIncidents';
 import { useToast } from '@/hooks/use-toast';
-import { 
+import IncidentDetailDialog from '@/components/IncidentDetailDialog';
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  AlertTriangle, 
-  Shield, 
-  Clock, 
-  User, 
+import {
+  AlertTriangle,
+  Shield,
+  Clock,
+  User,
   Search,
-  Filter,
+  AlertCircle,
   Eye,
   CheckCircle,
-  XCircle,
   Bell,
   Zap
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const SecurityAlerts = () => {
-  const { incidents, loading, updateIncident } = useIncidents();
+  const { incidents, loading, error, updateIncident } = useIncidents();
   const { toast } = useToast();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSeverity, setSelectedSeverity] = useState<string>('all');
@@ -128,6 +127,13 @@ const SecurityAlerts = () => {
           </div>
         </div>
       </div>
+
+      {error && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          Couldn't load alerts: {error}
+        </div>
+      )}
 
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
@@ -295,9 +301,7 @@ const SecurityAlerts = () => {
                       Mark Resolved
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost">
-                    View Details
-                  </Button>
+                  <IncidentDetailDialog incident={incident} getSeverityColor={getSeverityColor} getStatusBadge={getStatusBadge} />
                 </div>
               </div>
             </CardContent>

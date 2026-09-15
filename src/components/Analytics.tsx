@@ -11,7 +11,8 @@ import {
   AlertTriangle,
   Database,
   Wifi,
-  Zap
+  Zap,
+  AlertCircle
 } from 'lucide-react';
 import { useAnalytics } from '@/hooks/useAnalytics';
 
@@ -30,7 +31,7 @@ const SEVERITY_COLOR: Record<string, string> = {
 
 const Analytics = () => {
   const [timeRange, setTimeRange] = useState('7d');
-  const { data, isLoading: loading } = useAnalytics(timeRange);
+  const { data, isLoading: loading, isError, error } = useAnalytics(timeRange);
 
   const chartTooltipStyle = {
     backgroundColor: 'hsl(var(--card))',
@@ -58,6 +59,13 @@ const Analytics = () => {
           </SelectContent>
         </Select>
       </div>
+
+      {isError && (
+        <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          Couldn't load analytics data: {error instanceof Error ? error.message : 'Unknown error'}
+        </div>
+      )}
 
       {/* Key Metrics */}
       <div className="grid grid-cols-1 md:grid-cols-6 gap-4">

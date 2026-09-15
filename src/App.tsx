@@ -34,7 +34,9 @@ const App = () => {
           <Sonner />
           <BrowserRouter>
             <Routes>
-              <Route path="/" element={<Index />} />
+              {/* Index owns its own nested routes (/dashboard, /devices, ...)
+                  so every view has a real, bookmarkable/back-button-able URL. */}
+              <Route path="/*" element={<Index />} />
               {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
               <Route path="*" element={<NotFound />} />
             </Routes>
