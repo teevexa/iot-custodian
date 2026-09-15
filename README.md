@@ -4,36 +4,55 @@ Real-time IoT device monitoring, anomaly detection, and incident response — bu
 
 ## Status
 
-This project is under active development. An engineering audit of the codebase (architecture, functional gaps, security findings, and roadmap) is tracked internally; the summary is: authentication, device/incident data, and the visual dashboard are real and working, while several screens (analytics, user management, reports, settings) are still UI-only and not yet wired to live data. Anomaly detection today is a simple threshold model, not machine learning — that's on the roadmap, not yet shipped.
+Closed-source, actively developed by Teevexa. Authentication, device/incident
+management, telemetry ingestion and scoring, analytics, reports, CVE
+intelligence, alert routing, and system settings are all real and wired to
+live data — no mock/placeholder data remains. Anomaly detection combines a
+per-device EWMA/z-score baseline with a native isolation-forest ML model
+trained per device type. A source audit and hardening pass (RLS/access
+control, rate limiting, hashed device credentials, and a full incomplete-
+feature sweep) has been completed; remaining known gaps are: SMS
+notifications (no provider connected), and remote device commands
+(Configure/Restart — there's no device command channel, only inbound
+telemetry).
 
 ## Technology Stack
 
 - **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui, Recharts
 - **Backend:** Supabase (Postgres, Auth, Row-Level Security, Edge Functions on Deno)
-- **Data flow:** devices authenticate with a per-device API key against a `telemetry-ingestion` edge function, which scores incoming readings and opens an incident when a reading crosses threshold
+- **Data flow:** devices authenticate with a per-device API key (stored server-side as a hash) against a `telemetry-ingestion` edge function, which scores incoming readings — per-device statistical baseline plus a per-device-type ML model — and opens an incident when a reading crosses threshold
 
 ## Key Features
 
 ### User Management
-Supabase Auth-backed signup/login with a `profiles` table (role: admin, device owner, or security analyst) auto-created on signup via a database trigger.
+Supabase Auth-backed signup/login with a `profiles` table (role: admin, device owner, or security analyst) auto-created on signup via a database trigger. Admins invite users, change roles, and reset passwords from the User Management screen.
 
 ### Device Management
-Device registration, status tracking (online/offline/maintenance), and per-device metadata.
+Device registration, status tracking (online/offline/maintenance), per-device metadata, and a hashed API key with a one-time reveal on creation/rotation.
 
 ### Telemetry & Anomaly Detection
-Devices post sensor readings to an edge function, which scores them against configurable thresholds and flags anomalies. Flagged readings automatically open an incident.
+Devices post sensor readings to an edge function, which scores each reading against that device's own learned baseline (EWMA mean/variance per metric) and, once enough history exists for its device type, a trained isolation-forest model. Flagged readings automatically open an incident; correlated anomalies across several of one owner's devices open a distinct fleet-correlation incident.
 
 ### Incident Management
-Incidents move through `new → investigating → resolved`, with assignment to a security analyst and a resolution timestamp.
+Incidents move through `new → investigating → resolved`, with assignment, escalation, comments, and a resolution timestamp. Incidents can also be opened manually, not just by the detection pipeline.
+
+### CVE Intelligence
+Cross-references a device's vendor/product/firmware against the live National Vulnerability Database.
+
+### Alert Routing
+Native delivery to Slack, PagerDuty, and Opsgenie, filtered by severity, per alert channel.
+
+### Analytics & Reports
+Trend charts, device/severity breakdowns, and on-demand PDF/CSV report generation (security summary, device performance, anomaly detection, audit log, and compliance-control evidence mapped to SOC 2 / ISO 27001 / NIST CSF).
 
 ### Notifications
-Webhook delivery is implemented today. Email/SMS delivery is not yet connected to a provider.
+Native Slack/PagerDuty/Opsgenie alert routing and webhook delivery are real. Email is logged but not yet connected to a provider; SMS is not implemented. Both `/send-email` and `/send-webhook` are admin-only.
 
 ## Local Development
 
 ```sh
-git clone <this-repo>
-cd IoT-Custodian
+git clone git@github.com:teevexa/iot-custodian.git
+cd iot-custodian
 npm install
 cp .env.example .env   # fill in your Supabase project values
 npm run dev
@@ -51,6 +70,14 @@ Copy `.env.example` to `.env` and set:
 
 `.env` is gitignored — never commit real credentials.
 
+Edge functions need their own secrets, set via the Supabase CLI (`supabase secrets set KEY=value`) rather than the frontend `.env`:
+
+| Secret | Description |
+|---|---|
+| `SUPABASE_SERVICE_ROLE_KEY` | Used by `telemetry-ingestion`, `ml-training`, `user-management`, and `demo-data` for writes RLS can't allow directly (device-authenticated ingestion, cron jobs, admin user management, cross-user notifications). Set automatically by Supabase for hosted projects. |
+| `NVD_API_KEY` | Optional. Raises the National Vulnerability Database rate limit for `cve-intelligence`; works without it, just slower. |
+| `ALLOWED_ORIGIN` | Optional, comma-separated. Locks CORS to specific origin(s) instead of the `*` default — set this for production. |
+
 ### Database
 
 Schema and Row-Level Security policies live in `supabase/migrations/`, managed via the Supabase CLI. That directory is the single source of truth for the schema.
@@ -59,12 +86,18 @@ Schema and Row-Level Security policies live in `supabase/migrations/`, managed v
 
 Deno-based Supabase Edge Functions live in `supabase/functions/`:
 
-- `device-management` — device CRUD, scoped to the authenticated user
-- `incident-management` — incident listing, assignment, and status updates
-- `telemetry-ingestion` — accepts device telemetry via a device API key, scores it, and opens incidents on anomalies
-- `notifications` — webhook delivery and in-app notification records
+- `device-management` — device CRUD and API key rotation, scoped to the authenticated user
+- `incident-management` — incident listing, manual creation, assignment/status updates, and comments
+- `telemetry-ingestion` — accepts device telemetry via a device API key, scores it (EWMA baseline + ML), and opens incidents on anomalies or fleet-wide correlation
+- `ml-training` — trains the per-device-type isolation-forest model daily via `pg_cron`
+- `notifications` — webhook/email delivery (admin-only) and in-app notification records
+- `alert-routing` — Slack/PagerDuty/Opsgenie channel management and delivery
+- `cve-intelligence` — live NVD vulnerability lookups per device
+- `reports` — on-demand PDF/CSV report generation
+- `user-management` — admin-only user invite/role-change/delete
+- `demo-data` — seeds sample devices/incidents/telemetry for a brand-new account
 
-Deploy with the Supabase CLI: `supabase functions deploy <function-name>`.
+Deploy with the Supabase CLI: `supabase functions deploy <function-name>` (or omit the name to deploy all).
 
 ## License
 
@@ -74,4 +107,4 @@ without prior written permission.
 
 ## Contact
 
-Teevexa Ltd — Benjamin Mweri Baya (b3njaminbaya@gmail.com)
+Benjamin Baya — teevexa@gmail.com
