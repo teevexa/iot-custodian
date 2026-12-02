@@ -4,17 +4,24 @@ Real-time IoT device monitoring, anomaly detection, and incident response — bu
 
 ## Status
 
-Closed-source, actively developed by Teevexa. Authentication, device/incident
-management, telemetry ingestion and scoring, analytics, reports, CVE
-intelligence, alert routing, and system settings are all real and wired to
-live data — no mock/placeholder data remains. Anomaly detection combines a
-per-device EWMA/z-score baseline with a native isolation-forest ML model
-trained per device type. A source audit and hardening pass (RLS/access
+Open source as of December 2026, actively developed by Teevexa. Authentication,
+device/incident management, telemetry ingestion and scoring, analytics,
+reports, CVE intelligence, alert routing, and system settings are all real and
+wired to live data — no mock/placeholder data remains. Anomaly detection
+combines a per-device EWMA/z-score baseline with a native isolation-forest ML
+model trained per device type. A source audit and hardening pass (RLS/access
 control, rate limiting, hashed device credentials, and a full incomplete-
 feature sweep) has been completed; remaining known gaps are: SMS
-notifications (no provider connected), and remote device commands
-(Configure/Restart — there's no device command channel, only inbound
-telemetry).
+notifications (no provider connected), remote device commands (Configure/
+Restart — there's no device command channel, only inbound telemetry), and no
+automated test suite yet (see [CONTRIBUTING.md](CONTRIBUTING.md) — this is the
+single most impactful thing a contribution could add right now).
+
+This project does not support any specific IoT wire protocol (MQTT, CoAP,
+Zigbee, Bluetooth, LoRa, Modbus). Devices report telemetry as authenticated
+JSON over HTTPS — if you need a specific protocol, a translating gateway in
+front of this ingestion endpoint is the integration point, not a planned
+built-in feature.
 
 ## Technology Stack
 
@@ -99,11 +106,25 @@ Deno-based Supabase Edge Functions live in `supabase/functions/`:
 
 Deploy with the Supabase CLI: `supabase functions deploy <function-name>` (or omit the name to deploy all).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community standards. Found a
+security issue? See [SECURITY.md](SECURITY.md) rather than opening a public
+issue.
+
+## Commercial deployment and support
+
+Teevexa offers production deployment, hardening, and ongoing support for
+organisations that want IoT Custodian running against a real device fleet
+without doing the operational work themselves — see
+[teevexa.com/iot-custodian](https://www.teevexa.com/iot-custodian) or email
+hello@teevexa.com.
+
 ## License
 
-Proprietary and confidential. Copyright © 2026 Teevexa Ltd. All rights reserved.
-This code is not licensed for use, reproduction, or distribution outside Teevexa Ltd
-without prior written permission.
+MIT — see [LICENSE](LICENSE). Free to use, modify, and self-host, commercially
+or otherwise, with attribution.
 
 ## Contact
 
